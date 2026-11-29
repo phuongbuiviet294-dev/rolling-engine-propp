@@ -34,7 +34,7 @@ import streamlit.components.v1 as components
 # ============================================================
 
 st.set_page_config(
-    page_title="V71.18.2 LIVE + AI CUSUM SHADOW",
+    page_title="V71.18.2 PAPER LIVE — AI SHADOW",
     layout="wide"
 )
 
@@ -63,7 +63,7 @@ LIVE_START_ROUND = 180
 # V4.4: calculation is stateless. Every refresh replays R1..current from the
 # fresh immutable Google snapshot, exactly like the Excel/backtest path.
 STATELESS_REPLAY_LIVE = True
-BUILD_TAG = "V71.18.2 + AI CUSUM8 SHADOW 2026-11-24 | LIVE101 | V10.12.9 FAST TRUE NO CACHE | FULL HISTORY | 112211+111 CONFIRM | FIRST-BET X2 ONLY | RESTART STALE GUARD | DATE FIX | SAFE CONT + QUALITY RESCUE | STOPLOSS-OFF | TARGET 2.5/12.5 | LIVE-ONLY"
+BUILD_TAG = "V71.18.2 PAPER LIVE SOURCE GUARD 2026-11-29 + AI CUSUM8 SHADOW 2026-11-24 | LIVE101 | V10.12.9 FAST TRUE NO CACHE | FULL HISTORY | 112211+111 CONFIRM | FIRST-BET X2 ONLY | RESTART STALE GUARD | DATE FIX | SAFE CONT + QUALITY RESCUE | STOPLOSS-OFF | TARGET 2.5/12.5 | LIVE-ONLY"
 
 # V70 causal switch: evaluated only after the just-settled REAL/CANDIDATE trade is LOSS.
 # Uses only window statistics available at the current round after update_one_round().
@@ -710,7 +710,9 @@ MAX_ROUNDS_PER_DAY = 288
 # on every refresh. Only completed-history replay may be reused when its raw
 # fingerprint is byte-for-byte identical.
 VERIFIED_HISTORY_REPLAY_MEMO = False
-LIVE_STALE_SECONDS = int(os.environ.get("LIVE_STALE_SECONDS", "720") or 720)
+# 300s is still NOT evidence that the game round is open; use only as a source-activity guard.
+# A verified external round-close timestamp / actual wager receipt is NOT integrated.
+LIVE_STALE_SECONDS = int(os.environ.get("LIVE_STALE_SECONDS", "300") or 300)
 VERIFIED_REPLAY_VERSION = "V6_HISTORY_RAW_HASH_1"
 
 
@@ -1038,6 +1040,9 @@ def _load_day_seq_sheet_snapshot() -> tuple[pd.DataFrame, int, str, list[int]]:
     if not idxs:
         st.warning("Current DAY_SEQ has no rows.")
         return df, current_seq, "", []
+    if len(idxs) > MAX_ROUNDS_PER_DAY:
+        st.error(f"LIVE DATA ERROR D{current_seq}: {len(idxs)} rows exceeds {MAX_ROUNDS_PER_DAY} rounds. WAIT / NO BET.")
+        st.stop()
 
     # Strictly preserve Sheet row order. Current day must start at round 1 and
     # rounds must be contiguous 1..N. This catches accidental sorting/mixing.
@@ -1045,6 +1050,9 @@ def _load_day_seq_sheet_snapshot() -> tuple[pd.DataFrame, int, str, list[int]]:
     rounds: list[int] = []
     dates: list[str] = []
     for pos, i in enumerate(idxs, start=1):
+        if pos > MAX_ROUNDS_PER_DAY:
+            st.error(f"LIVE DATA ERROR D{current_seq}: R{pos} exceeds R{MAX_ROUNDS_PER_DAY}. WAIT / NO BET.")
+            st.stop()
         raw_r = c_round.iloc[i]
         raw_n = c_number.iloc[i]
         try:
@@ -1066,15 +1074,16 @@ def _load_day_seq_sheet_snapshot() -> tuple[pd.DataFrame, int, str, list[int]]:
             # A blank tail is normal. A blank/invalid row followed by any valid
             # Number in the same DAY_SEQ is a data gap and must fail-stop rather
             # than silently treating the earlier row as the live frontier.
-            later_valid = False
+            later_nonblank = False
             for j in idxs[pos:]:
-                if _parse_number_value(c_number.iloc[j]) is not None:
-                    later_valid = True
+                later_raw = c_number.iloc[j]
+                if later_raw is not None and str(later_raw).strip().lower() not in {"", "nan", "nat", "none"}:
+                    later_nonblank = True
                     break
-            if later_valid:
+            if later_nonblank:
                 st.error(
-                    f"LIVE DATA GAP DaySeq {current_seq}: round {pos} is blank/invalid "
-                    "but a later round has a Number. Engine stopped."
+                    f"LIVE DATA GAP DaySeq {current_seq}: R{pos} blank but "
+                    "a later row contains data, including an invalid Number. WAIT / NO BET."
                 )
                 st.stop()
             break
@@ -1116,17 +1125,25 @@ def _extract_day_seq_snapshot_from_df(df: pd.DataFrame, target_seq: int) -> tupl
     for pos, i in enumerate(idxs, start=1):
         raw_r = df.iloc[i, 0]
         try:
-            rr = int(float(str(raw_r).replace(",", ".")))
+            rv = float(str(raw_r).replace(",", "."))
+            rr = int(rv) if math.isfinite(rv) and rv.is_integer() else -1
         except Exception:
             rr = -1
-        if rr != pos:
-            st.error(f"DAY BOUNDARY ERROR DaySeq {target_seq}: expected round {pos}, found {raw_r!r}.")
+        if pos > MAX_ROUNDS_PER_DAY or rr != pos:
+            st.error(f"DAY BOUNDARY ERROR DaySeq {target_seq}: expected integer round R{pos} within R{MAX_ROUNDS_PER_DAY}, got {raw_r!r}.")
             st.stop()
-        n = _parse_number_value(df.iloc[i, 1])
+        raw_n = df.iloc[i, 1]
+        n = _parse_number_value(raw_n)
         if n is None:
-            later_valid = any(_parse_number_value(df.iloc[j, 1]) is not None for j in idxs[pos:])
-            if later_valid:
-                st.error(f"DAY BOUNDARY GAP DaySeq {target_seq}: round {pos} blank/invalid but later Number exists.")
+            if raw_n is not None and str(raw_n).strip().lower() not in {"", "nan", "nat", "none"}:
+                st.error(f"DAY BOUNDARY INVALID NUMBER D{target_seq} R{pos}: {raw_n!r}.")
+                st.stop()
+            later_nonblank = any(
+                df.iloc[j, 1] is not None and str(df.iloc[j, 1]).strip().lower() not in {"", "nan", "nat", "none"}
+                for j in idxs[pos:]
+            )
+            if later_nonblank:
+                st.error(f"DAY BOUNDARY GAP D{target_seq} R{pos}: blank followed by a nonblank Number or invalid value.")
                 st.stop()
             break
         nums.append(n)
@@ -8969,6 +8986,26 @@ def render_history_live_authoritative(manager) -> None:
             return
         pending = pending_rows[0] if pending_rows else None
 
+        # V71 live audit guard: no operator-facing candidate until the exact
+        # one-round lifecycle is well-formed. This does NOT change trade policy.
+        if pending is not None:
+            _pending_open = int(pending.get("open_round", -1) or -1)
+            _pending_group = int(pending.get("group", 0) or 0)
+            _pending_target = _pending_open + 1
+            _pending_act = str(pending.get("play_action", pending.get("bet_action", "SKIP")) or "SKIP").upper()
+            _pending_stake = str(pending.get("stake_label", "") or "").lower()
+            if not (
+                _pending_open == current_round
+                and 180 <= _pending_open < MAX_ROUNDS_PER_DAY
+                and _pending_target == current_round + 1
+                and 1 <= _pending_group <= 4
+                and _pending_act in {"BET", "SKIP"}
+                and str(pending.get("status", "")).upper() == "PENDING"
+                and (_pending_act != "BET" or _pending_stake in {"x1", "x2"})
+            ):
+                st.error("PAPER LIVE SELF-CHECK FAILED: pending round/group/stake inconsistent. WAIT / NO BET.")
+                return
+
         # Deterministic source/action signatures shown to operator.
         raw_sig = make_numbers_signature(numbers)
         action_payload = {
@@ -9048,6 +9085,24 @@ def render_history_live_authoritative(manager) -> None:
             f"HISTORY CHECK: total={hist_total:+.1f} | negative days={hist_neg} | "
             f"max neg streak={hist_streak} | DD={hist_dd:+.1f} | "
             f"G1=P{choices.get('G1')} G2=WR{choices.get('G2')} G3={choices.get('G3')} G4={choices.get('G4')}"
+        )
+        # Day-before transparency: different filters legitimately refer to
+        # different historical P/L definitions. Show all four, never silently
+        # replace Adaptive/Physical with SAFE to make a backtest look better.
+        _prev_item = prior[-1] if prior else {}
+        _prev_seq = int(_prev_item.get("day_seq", 0) or 0) if prior else 0
+        if prior and _prev_seq != int(seq)-1:
+            st.error("PRIOR DAY ERROR: latest completed DaySeq is not D(today-1). WAIT / NO BET.")
+            return
+        _prev_engine = float(_prev_item.get("profit", 0.0) or 0.0)
+        _prev_adaptive = float(_prev_item.get("adaptive_bet_profit", 0.0) or 0.0)
+        _prev_safe = float(_prev_item.get("history_live_balanced_stake_profit", 0.0) or 0.0)
+        st.caption(
+            f"PREVIOUS DAY D{_prev_seq if prior else 0} — "
+            f"ENGINE={_prev_engine:+.1f} | ADAPTIVE={_prev_adaptive:+.1f} | "
+            f"PHYSICAL={float(prev_physical):+.1f} | SAFE={_prev_safe:+.1f}. "
+            "DYNAMIC TARGET uses ENGINE; G3 uses ADAPTIVE; G2/x2 use PHYSICAL. "
+            "These are reconstructed simulation P/L values, not cash receipts."
         )
         st.caption(
             f"CHECKSUM RAW={_short_hash(raw_sig)} | HIST={_short_hash(hist_sig)} | "
@@ -9163,6 +9218,23 @@ def render_history_live_authoritative(manager) -> None:
             else:
                 _ui_reason = "INVALID TARGET ROUND — FAIL CLOSED"
 
+        # V71 post-negative G4 shadow — diagnostics only, no retrospective
+        # cherry-picked rule is promoted to active without prospective evidence.
+        _g4_bad_shadow = bool(
+            pending is not None
+            and int(pending.get("group", 0) or 0) == 4
+            and "LOCK_REAL_PERFORMANCE_BAD" in str(
+                pending.get("lock_reason", pending.get("open_lock_reason", "")) or ""
+            )
+            and _prev_safe < 0.0
+            and str(pending.get("play_action", pending.get("bet_action", "SKIP")) or "SKIP").upper() == "BET"
+        )
+        if _g4_bad_shadow:
+            st.warning(
+                "G4 PERFORMANCE_BAD AFTER NEGATIVE DAY — SHADOW FILTER WOULD SKIP THIS "
+                "CANDIDATE. Original V71 candidate unchanged; unvalidated outside historical sample."
+            )
+
         # Independent AI shadow monitor: NEVER override _ui_action or stakes.
         # Reconstruct from completed historical baseline and today's new prefix.
         _ai_shadow_result = _ai_shadow_cusum8(prior, rows, seq, current_round)
@@ -9260,12 +9332,17 @@ def render_history_live_authoritative(manager) -> None:
             "LIVE EXECUTION STATUS below still governs source/marker authorization. "
             "ACTIVE mode has not been validated against production wagers."
         )
-        st.markdown("### 🔐 LIVE EXECUTION STATUS")
+        st.markdown("### 🔐 PAPER LIVE SOURCE CHECK — NOT A CONFIRMED WAGER")
         _c1, _c2, _c3 = st.columns(3)
-        _c1.metric("EXECUTION ACTION", _ui_action if _ui_action != "WAIT" else "WAIT / NO BET")
-        _c2.metric("EXECUTION TARGET", f"R{_ui_target}" if _ui_target is not None else "NEXT DAY")
-        _c3.metric("EXECUTION STAKE", _ui_stake)
-        st.caption(f"EXECUTION CHECK: {_ui_reason or '—'}")
+        _c1.metric("PAPER CANDIDATE", _ui_action if _ui_action != "WAIT" else "WAIT / NO BET")
+        _c2.metric("TARGET ROUND", f"R{_ui_target}" if _ui_target is not None else "NEXT DAY")
+        _c3.metric("SIMULATED STAKE", _ui_stake)
+        st.caption(f"SOURCE SELF-CHECK: {_ui_reason or '—'}")
+        st.caption(
+            "PAPER LIVE only: source/hash checks do not prove the game's target round "
+            "is still open, and no external wagering receipt is recorded. "
+            "AI CUSUM and G4 BAD remain SHADOW; no auto-bet API is included."
+        )
         if raw_regressed:
             st.warning(
                 f"Number D{seq} hiện đến R{current_round}; dấu mốc đã từng thấy R{raw_prev_round_count}. "
@@ -9278,7 +9355,7 @@ def render_history_live_authoritative(manager) -> None:
             st.caption(
                 f"CONF={_ui_conf:.3f} | P20={_ui_p20:+.1f} | STAB={_ui_stab:.3f} | "
                 f"STAKE={_ui_stake} | STAKE_RULE={str(pending.get('stake_reason','—') or '—') if pending else '—'} | "
-                f"ACTION ID=D{seq}-R{_ui_target} | BET ONCE ONLY"
+                f"PAPER SIGNAL ID=D{seq}-R{_ui_target} | NOT AN EXTERNAL BET RECEIPT"
             )
 
         # V10.7 DISPLAY: make live state unambiguous and keep history visible
@@ -9296,7 +9373,7 @@ def render_history_live_authoritative(manager) -> None:
             _day_status = "LOCKED FOR DAY"
             _next_trade_status = "NO MORE TRADE TODAY"
         elif pending is not None:
-            _day_status = "ACTION READY"
+            _day_status = "PAPER SIGNAL READY"
             _next_trade_status = (
                 f"{str(pending.get('play_action', pending.get('bet_action','SKIP')) or 'SKIP').upper()} "
                 f"G{int(pending.get('group',0) or 0)} -> R{current_round + 1}"
@@ -10327,7 +10404,7 @@ except Exception as e:
 
 with st.sidebar:
     st.divider()
-    st.caption("Refresh control — TODAY NO CACHE: R1→CURRENT recalculated every refresh; completed history replay reused only after raw checksum verification.")
+    st.caption("Paper Live refresh — TODAY NO CACHE: R1→CURRENT recalculated each refresh; historical reuse requires an unchanged raw checksum. No wager is placed.")
     if st.button("🔄 Refresh now", use_container_width=True):
         st.rerun()
 
