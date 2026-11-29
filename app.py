@@ -34,7 +34,7 @@ import streamlit.components.v1 as components
 # ============================================================
 
 st.set_page_config(
-    page_title="V69.5 Profit Guard DAY_SEQ",
+    page_title="V71.18.2 LIVE + AI CUSUM SHADOW",
     layout="wide"
 )
 
@@ -63,7 +63,7 @@ LIVE_START_ROUND = 180
 # V4.4: calculation is stateless. Every refresh replays R1..current from the
 # fresh immutable Google snapshot, exactly like the Excel/backtest path.
 STATELESS_REPLAY_LIVE = True
-BUILD_TAG = "V71.18.2 | LIVE101 | V10.12.9 FAST TRUE NO CACHE | FULL HISTORY | 112211+111 CONFIRM | FIRST-BET X2 ONLY | RESTART STALE GUARD | DATE FIX | SAFE CONT + QUALITY RESCUE | STOPLOSS-OFF | TARGET 2.5/12.5 | LIVE-ONLY"
+BUILD_TAG = "V71.18.2 + AI CUSUM8 SHADOW 2026-11-24 | LIVE101 | V10.12.9 FAST TRUE NO CACHE | FULL HISTORY | 112211+111 CONFIRM | FIRST-BET X2 ONLY | RESTART STALE GUARD | DATE FIX | SAFE CONT + QUALITY RESCUE | STOPLOSS-OFF | TARGET 2.5/12.5 | LIVE-ONLY"
 
 # V70 causal switch: evaluated only after the just-settled REAL/CANDIDATE trade is LOSS.
 # Uses only window statistics available at the current round after update_one_round().
@@ -8157,6 +8157,114 @@ def _color_after_loss24_live_apply(
 # deterministic gate is applied to completed HISTORY and today's fresh replay.
 # Do not switch policies mid-day if actual wagers have been placed; historical
 # simulation may change, but external wagers are never retroactively changed.
+
+# ============================================================
+# V71 AI CUSUM SHADOW — READ-ONLY LIVE RISK MONITOR
+# ============================================================
+# Pinned experiment from D1-D79; NOT proven outside the optimization sample.
+# This module observes FINAL baseline BET signals including GROUP COLD and x2.
+# It never alters play_action, stake, target, Engine or live authorizations.
+# Only completed past BET results are used to calculate the CURRENT alert.
+AI_CUSUM_SHADOW_ONLY = True
+AI_CUSUM_P_NORMAL = 0.50
+AI_CUSUM_P_BAD = 0.25
+AI_CUSUM_LOG_LIMIT = math.log(20.0)
+AI_CUSUM_PAUSE_BETS = 8
+AI_SHADOW_POLICY_VERSION = "CUSUM_8_SHADOW_2026_11_24_V1"
+
+
+def _ai_shadow_cusum8(prior_days, today_rows, current_seq, current_round):
+    """Read-only, causal policy replay through current observed frontier.
+
+    Historical events are produced by the same frozen baseline policy replay.
+    Current day includes only settled outcomes or an eligible PENDING Rcurrent.
+    A missing/inconsistent historical event list raises rather than inventing
+    an AI state. Historical results are simulations, not betting receipts.
+    """
+    count = 0
+    score = 0.0
+    countdown = 0
+    triggered = []
+    latest_today = None
+    skipped_today = 0
+    evaluated_today = 0
+    all_events = []
+    for day in list(prior_days or []):
+        seq = int(day.get("day_seq", 0) or 0)
+        if not 1 <= seq < int(current_seq):
+            raise ValueError("AI SHADOW historical sequence invalid")
+        if "ai_shadow_settled_bets" not in day:
+            raise ValueError("AI SHADOW historical tape missing; rebuild history from raw")
+        for r in list(day["ai_shadow_settled_bets"]):
+            all_events.append((seq, int(r["open_round"]), str(r["status"]), True))
+    for row in list(today_rows or []):
+        action = str(row.get("play_action", row.get("bet_action", "SKIP")) or "SKIP").upper()
+        if action != "BET":
+            continue
+        r = int(row.get("open_round", 0) or 0)
+        status = str(row.get("status", "") or "").upper()
+        if status not in {"WIN", "LOSS", "PENDING"}:
+            raise ValueError(f"AI SHADOW invalid live BET status R{r}: {status}")
+        if r > int(current_round):
+            raise ValueError("AI SHADOW future OPEN in today replay")
+        if status in {"WIN", "LOSS"}:
+            s = int(row.get("settle_round", 0) or 0)
+            if s != r + 1 or s > int(current_round):
+                raise ValueError(f"AI SHADOW future or invalid settlement R{r}/R{s}")
+        elif r != int(current_round):
+            raise ValueError(f"AI SHADOW stale pending R{r} != R{current_round}")
+        all_events.append((int(current_seq), r, status, False))
+    all_events.sort(key=lambda x: (x[0], x[1]))
+    last_open = None
+    for seq, rnd, status, hist in all_events:
+        key = (seq, rnd)
+        if key == last_open:
+            raise ValueError(f"AI SHADOW duplicate original BET D{seq}/R{rnd}")
+        last_open = key
+        if countdown:
+            advice = "SHADOW_SKIP"
+            countdown -= 1
+            if seq == int(current_seq):
+                skipped_today += 1
+        else:
+            advice = "SHADOW_ALLOW"
+        if seq == int(current_seq):
+            latest_today = {"round": rnd, "status": status, "advice": advice}
+            evaluated_today += 1
+        # Settlement of THIS entry becomes available only at R(open+1).
+        # The next candidate is opened strictly after/open at that frontier.
+        if status in {"WIN", "LOSS"}:
+            win = int(status == "WIN")
+            score = max(0.0, score + (math.log(AI_CUSUM_P_BAD / AI_CUSUM_P_NORMAL)
+                if win else math.log((1.0 - AI_CUSUM_P_BAD) / (1.0 - AI_CUSUM_P_NORMAL))))
+            count += 1
+            if score >= AI_CUSUM_LOG_LIMIT:
+                triggered.append({"day_seq":seq, "settle_round":rnd+1})
+                score = 0.0
+                countdown = AI_CUSUM_PAUSE_BETS
+        elif status != "PENDING":
+            raise ValueError("AI SHADOW invalid tape status")
+    return {"policy": AI_SHADOW_POLICY_VERSION, "settled_bets": count,
+            "score": round(score, 5), "pending_pause_bets": countdown,
+            "trigger_count": len(triggered), "last_trigger":triggered[-1] if triggered else None,
+            "today_candidates": evaluated_today, "today_skipped": skipped_today,
+            "latest_today": latest_today,
+            "shadow_for_next_bet": "SHADOW_SKIP" if countdown else "SHADOW_ALLOW"}
+
+
+def _ai_shadow_historical_bet_tape(rows):
+    output = []
+    for row in list(rows or []):
+        action = str(row.get("play_action", row.get("bet_action", "SKIP")) or "SKIP").upper()
+        status = str(row.get("status", "") or "").upper()
+        if action == "BET" and status in {"WIN", "LOSS"}:
+            op = int(row.get("open_round", 0) or 0)
+            sr = int(row.get("settle_round", 0) or 0)
+            if sr != op + 1:
+                raise ValueError(f"AI SHADOW history invalid settlement R{op}/R{sr}")
+            output.append({"open_round": op, "status": status})
+    return sorted(output, key=lambda x: x["open_round"])
+
 APP36_GROUP_COLD_MODE = "ACTIVE"  # ACTIVE from D1 in simulated history and today; SHADOW available for audit.
 APP36_GROUP_COLD_POLICY_REV = "GROUP_COLD_ALL_DAYS_V1"
 
@@ -8391,6 +8499,8 @@ def _history_live_build_prior(history_df: pd.DataFrame, current_seq: int, _force
             "history_live_physical_profit": physical_profit,
             "history_live_pattern_play_profit": pattern_play_profit,
             "history_live_balanced_stake_profit": balanced_stake_profit,
+            # Read-only AI observation tape. Never used by the V71 decision path.
+            "ai_shadow_settled_bets": _ai_shadow_historical_bet_tape(balanced_rows),
             "group_cold_policy_mode": ("ACTIVE" if _app36_group_cold_active_day(seq) else "SHADOW"),
             "group_cold_baseline_pnl": baseline_color_profit,
             "group_cold_shadow_pnl": float(combo_stats["profit"]),
@@ -8452,6 +8562,14 @@ def _v10_verify_source_before_bet(day_seq: int, day_date: str, numbers: list[int
     A changed or unreachable source always blocks the operator BET display.
     """
     try:
+        # AUDIT 2026-11-20: a valid DAY_SEQ is not proof of the current local date.
+        # Never authorize an old calendar day's BET after midnight Cambodia time.
+        local_today = datetime.now(ZoneInfo(LIVE_TIMEZONE)).date().isoformat()
+        if str(day_date or "") != local_today:
+            return False, (
+                f"LOCAL DATE MISMATCH: source_day={day_date!r}, "
+                f"Cambodia_today={local_today}. WAIT / NO BET"
+            )
         _df, check_seq, check_date, check_nums = _load_day_seq_sheet_snapshot()
         if int(check_seq or 0) != int(day_seq):
             return False, f"DATA DAYSEQ CHANGED D{day_seq} -> D{check_seq}"
@@ -9005,6 +9123,12 @@ def render_history_live_authoritative(manager) -> None:
             )
         elif raw_warmup:
             _ui_reason = "RESTART/FRESH-DEPLOY WARMUP — WAIT FOR ONE RAW ROUND CHANGE"
+        elif str(day_date or "") != datetime.now(ZoneInfo(LIVE_TIMEZONE)).date().isoformat():
+            _ui_reason = (
+                f"LOCAL DATE MISMATCH: source={day_date!r}, "
+                f"Cambodia_today={datetime.now(ZoneInfo(LIVE_TIMEZONE)).date().isoformat()} "
+                "— WAIT / NO BET"
+            )
         elif raw_stale:
             _ui_reason = f"DATA STALE ~{int(raw_age)}s"
         elif current_round >= MAX_ROUNDS_PER_DAY:
@@ -9038,6 +9162,29 @@ def render_history_live_authoritative(manager) -> None:
                 _ui_stake = str(pending.get("stake_label", "—") or "—") if _ui_action == "BET" else "—"
             else:
                 _ui_reason = "INVALID TARGET ROUND — FAIL CLOSED"
+
+        # Independent AI shadow monitor: NEVER override _ui_action or stakes.
+        # Reconstruct from completed historical baseline and today's new prefix.
+        _ai_shadow_result = _ai_shadow_cusum8(prior, rows, seq, current_round)
+        st.markdown("### 🧠 AI CUSUM 8 — SHADOW ONLY / KHÔNG ĐẶT CƯỢC")
+        _ai1, _ai2, _ai3, _ai4 = st.columns(4)
+        _ai1.metric("AI SHADOW NEXT", _ai_shadow_result["shadow_for_next_bet"])
+        _ai2.metric("PAUSE BET LEFT", _ai_shadow_result["pending_pause_bets"])
+        _ai3.metric("DRIFT ALERT COUNT", _ai_shadow_result["trigger_count"])
+        _ai4.metric("TODAY SHADOW SKIP", _ai_shadow_result["today_skipped"])
+        _ai_last = _ai_shadow_result.get("last_trigger")
+        st.caption(
+            f"POLICY={AI_SHADOW_POLICY_VERSION}; last alert={_ai_last or 'none'}; "
+            f"TODAY R1→R{current_round} fresh; HIST={hist_sig[:12]}; "
+            "AI recommendations are observations only and DO NOT CHANGE the V71 LIVE ACTION. "
+            "Historical AI observations are retrospective simulation, not actual wagering proof."
+        )
+        _ai_frontier = _ai_shadow_result.get("latest_today")
+        if _ai_frontier and int(_ai_frontier["round"]) == current_round:
+            st.caption(
+                f"CURRENT R{current_round} ORIGINAL BET; AI SHADOW={_ai_frontier['advice']} "
+                "(diagnostic only; current bet decision remains V71)."
+            )
 
         # Top line is ALWAYS computed from the CURRENT raw Numbers, never
         # from last-good marker or a previous browser session.
