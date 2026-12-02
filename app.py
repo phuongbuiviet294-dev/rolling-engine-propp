@@ -34,7 +34,7 @@ import streamlit.components.v1 as components
 # ============================================================
 
 st.set_page_config(
-    page_title="V71.18.7 — PAPER AUDIT",
+    page_title="V71.18.8 — PAPER AUDIT",
     layout="wide"
 )
 
@@ -63,7 +63,7 @@ LIVE_START_ROUND = 180
 # V4.4: calculation is stateless. Every refresh replays R1..current from the
 # fresh immutable Google snapshot, exactly like the Excel/backtest path.
 STATELESS_REPLAY_LIVE = True
-BUILD_TAG = "V71.18.7 REPLAY + PAPER AUDIT 2026-12-02 + AI CUSUM8 SHADOW 2026-11-24 | LIVE101 | V10.12.9 FAST TRUE NO CACHE | FULL HISTORY | 112211+111 CONFIRM | FIRST-BET X2 ONLY | RESTART STALE GUARD | DATE FIX | SAFE CONT + QUALITY RESCUE | STOPLOSS-OFF | TARGET 2.5/12.5 | LIVE-ONLY"
+BUILD_TAG = "V71.18.8 REPLAY + PAPER AUDIT 2026-12-02 + AI CUSUM8 SHADOW 2026-11-24 | LIVE101 | V10.12.9 FAST TRUE NO CACHE | FULL HISTORY | 112211+111 CONFIRM | FIRST-BET X2 ONLY | RESTART STALE GUARD | DATE FIX | SAFE CONT + QUALITY RESCUE | STOPLOSS-OFF | TARGET 2.5/12.5 | LIVE-ONLY"
 
 # V70 causal switch: evaluated only after the just-settled REAL/CANDIDATE trade is LOSS.
 # Uses only window statistics available at the current round after update_one_round().
@@ -8857,12 +8857,18 @@ def _witness_completed_rounds(rows, numbers):
         action = str(r.get("play_action", r.get("bet_action", "SKIP"))).upper() if r else "NO SIGNAL"
         gain = float(r.get("play_profit", 0.0) or 0.0) if r else 0.0
         running = round(running + gain, 2)
-        out.append({"Round": target, "Number": int(n), "Actual Group": (int(n)-1)//3+1,
-                    "Open Round": int(r["open_round"]) if r else None,
-                    "Replay action": action, "Replay group": int(r["group"]) if r else None,
+        # Read the settled ledger's stake, never infer a wager from the result.
+        stake = r.get("stake_multiplier") if r and action == "BET" else 0.0
+        stake_label = str(r.get("stake_label") or "UNKNOWN") if r and action == "BET" else "—"
+        out.append({"Round": target, "Replay action": action,
+                    "Replay group": int(r["group"]) if r else None,
+                    "Stake (simulated)": stake_label, "Stake units (simulated)": stake,
                     "Replay result": str(r["status"]) if r else "—",
                     "Simulated P/L": round(gain, 2), "Cumulative sim P/L": running,
-                    "Reason": str(r.get("reason", "")) if r else "No settled engine signal"})
+                    "Number": int(n), "Actual Group": (int(n)-1)//3+1,
+                    "Open Round": int(r["open_round"]) if r else None,
+                    "Reason": str(r.get("reason", "")) if r else "No settled engine signal",
+                    "Stake reason": str(r.get("stake_reason", "")) if r else ""})
     return out
 
 
@@ -8873,7 +8879,7 @@ def render_history_live_authoritative(manager) -> None:
     current-day Numbers R1..observed frontier. Completed-day replay is reused
     only when raw source+DaySeq+policy match. Any uncertainty fails closed.
     """
-    st.markdown("# V71.18.7 — REPLAY + PAPER AUDIT")
+    st.markdown("# V71.18.8 — REPLAY + PAPER AUDIT")
     st.caption(
         "FRESH REPLAY OF TODAY'S R1→CURRENT ON EVERY REFRESH; COMPLETED HISTORY MEMOIZED IF UNCHANGED. "
         "READ-ONLY OBSERVATION • raw history D1→yesterday + current R1→frontier • "
@@ -9078,7 +9084,7 @@ def render_history_live_authoritative(manager) -> None:
                                 "input_csv": INPUT_CSV_PATH, "sheet_id": SHEET_ID}
                     _build = hashlib.sha256(_WitnessPath(__file__).read_bytes() + _module_path.read_bytes() + _module_path.with_name("verify_v71_paper_audit.py").read_bytes() +
                                             json.dumps(_runtime,sort_keys=True).encode()).hexdigest()
-                    _study_db = os.environ.get("V71_PAPER_AUDIT_DB", "v71_paper_audit_187.sqlite3")
+                    _study_db = os.environ.get("V71_PAPER_AUDIT_DB", "v71_paper_audit_188.sqlite3")
                     _records = _witness_update(_study_db, _build, _days, seq, _candidate)
                     _verified_report = _verify_audit(_study_db, _witness_anchor(_study_db))
                     _coverage = pd.DataFrame(_verified_report["days"]).rename(columns={"day":"DaySeq", "eligible_completed":"Eligible completed frontiers", "observed_completed":"Observed frontiers", "unobserved":"Unobserved frontiers"})
@@ -9109,7 +9115,21 @@ def render_history_live_authoritative(manager) -> None:
         _today = pd.DataFrame(_witness_completed_rounds(rows, numbers))
         st.caption("BET/SKIP/NO SIGNAL describes completed-round replay only. SKIP with WIN means the engine prediction was correct but excluded; it does not earn P/L. Pending predictions are omitted.")
         if not _today.empty:
-            st.dataframe(_today.tail(30), use_container_width=True, hide_index=True)
+            _bets_today = _today[_today["Replay action"] == "BET"]
+            _skips_today = _today[_today["Replay action"] == "SKIP"]
+            _b1, _b2, _b3, _b4 = st.columns(4)
+            _b1.metric("Completed BET (sim)", len(_bets_today))
+            _b2.metric("Completed SKIP", len(_skips_today))
+            _b3.metric("BET WIN / LOSS", f"{int((_bets_today['Replay result']=='WIN').sum())} / {int((_bets_today['Replay result']=='LOSS').sum())}")
+            _b4.metric("Settled replay P/L", f"{_today['Simulated P/L'].sum():+.2f}")
+            _signals_today = _today[_today["Replay action"].isin(["BET", "SKIP"])]
+            st.markdown("#### Completed signals — latest first")
+            if _signals_today.empty:
+                st.info("No settled signal in today's replay. Pending forecasts are not displayed.")
+            else:
+                st.dataframe(_signals_today.sort_values("Round", ascending=False), use_container_width=True, hide_index=True)
+            with st.expander("All completed rounds (including NO SIGNAL)", expanded=False):
+                st.dataframe(_today, use_container_width=True, hide_index=True)
             st.download_button("Export all completed rounds today", _today.to_csv(index=False).encode("utf-8-sig"), f"D{seq}_completed_round_simulation.csv", "text/csv")
         st.markdown("### Historical replay — not observed wagers")
         _render_v10_historical_report(prior)
