@@ -34,7 +34,7 @@ import streamlit.components.v1 as components
 # ============================================================
 
 st.set_page_config(
-    page_title="V71.18.6 — PAPER AUDIT",
+    page_title="V71.18.7 — PAPER AUDIT",
     layout="wide"
 )
 
@@ -63,7 +63,7 @@ LIVE_START_ROUND = 180
 # V4.4: calculation is stateless. Every refresh replays R1..current from the
 # fresh immutable Google snapshot, exactly like the Excel/backtest path.
 STATELESS_REPLAY_LIVE = True
-BUILD_TAG = "V71.18.6 INTEGRATED PAPER AUDIT 2026-12-02 + AI CUSUM8 SHADOW 2026-11-24 | LIVE101 | V10.12.9 FAST TRUE NO CACHE | FULL HISTORY | 112211+111 CONFIRM | FIRST-BET X2 ONLY | RESTART STALE GUARD | DATE FIX | SAFE CONT + QUALITY RESCUE | STOPLOSS-OFF | TARGET 2.5/12.5 | LIVE-ONLY"
+BUILD_TAG = "V71.18.7 REPLAY + PAPER AUDIT 2026-12-02 + AI CUSUM8 SHADOW 2026-11-24 | LIVE101 | V10.12.9 FAST TRUE NO CACHE | FULL HISTORY | 112211+111 CONFIRM | FIRST-BET X2 ONLY | RESTART STALE GUARD | DATE FIX | SAFE CONT + QUALITY RESCUE | STOPLOSS-OFF | TARGET 2.5/12.5 | LIVE-ONLY"
 
 # V70 causal switch: evaluated only after the just-settled REAL/CANDIDATE trade is LOSS.
 # Uses only window statistics available at the current round after update_one_round().
@@ -8873,7 +8873,7 @@ def render_history_live_authoritative(manager) -> None:
     current-day Numbers R1..observed frontier. Completed-day replay is reused
     only when raw source+DaySeq+policy match. Any uncertainty fails closed.
     """
-    st.markdown("# V71.18.6 — INTEGRATED PAPER AUDIT")
+    st.markdown("# V71.18.7 — REPLAY + PAPER AUDIT")
     st.caption(
         "FRESH REPLAY OF TODAY'S R1→CURRENT ON EVERY REFRESH; COMPLETED HISTORY MEMOIZED IF UNCHANGED. "
         "READ-ONLY OBSERVATION • raw history D1→yesterday + current R1→frontier • "
@@ -9033,9 +9033,6 @@ def render_history_live_authoritative(manager) -> None:
 
         # V71 WITNESS: terminate the operator path before displaying any future signal.
         # The frozen engine is unchanged; observation is not authorization to wager.
-        from v71_witness import update as _witness_update, START_DAY as _witness_start, _anchor as _witness_anchor
-        from verify_v71_paper_audit import verify as _verify_audit
-        from pathlib import Path as _WitnessPath
         st.markdown("### LIVE OBSERVATION — NO WAGER")
         st.caption(f"D{seq} / R{current_round} | W6–22 frozen | Adaptive defaults frozen | current day replayed fresh")
         st.caption("No future Group or stake is displayed. Results are counted only from forecasts recorded before the next Number was first observed by this app.")
@@ -9053,53 +9050,62 @@ def render_history_live_authoritative(manager) -> None:
         with st.expander("SOURCE DIAGNOSTICS — guard status", expanded=not _safe):
             st.dataframe(pd.DataFrame([{"Check": name, "Status": "PASS" if ok else "FAIL", "Detail": "OK" if ok else why}
                                        for name, ok, why in _checks]), hide_index=True, use_container_width=True)
-        if seq < _witness_start:
-            st.info(f"D1–D{_witness_start-1} already examined. Prospective recording begins on D{_witness_start} or later.")
-        elif not _safe:
-            st.warning("WAIT / NO BET — SOURCE NOT VERIFIED: " + ", ".join(name for name, ok, _ in _checks if not ok))
-        else:
-            _ok, _why = _v10_verify_source_before_bet(seq, day_date, numbers, hist_sig)
-            if not _ok:
-                st.warning("SOURCE RECHECK FAILED — observation paused: " + str(_why))
+        # Audit failures must never hide completed-round replay. No auto-initialization.
+        try:
+            from v71_witness import update as _witness_update, START_DAY as _witness_start, _anchor as _witness_anchor
+            from verify_v71_paper_audit import verify as _verify_audit
+            from pathlib import Path as _WitnessPath
+            if seq < _witness_start:
+                st.info(f"D1–D{_witness_start-1} already examined. Prospective recording begins on D{_witness_start} or later.")
+            elif not _safe:
+                st.warning("WAIT / NO BET — SOURCE NOT VERIFIED: " + ", ".join(name for name, ok, _ in _checks if not ok))
             else:
-                _days = {int(d): [int(n) for n in a] for d, _, a in _validated_numbers_by_day(hdf, seq)}
-                _days[seq] = [int(n) for n in numbers]
-                _candidate = dict(pending) if pending is not None and pending.get("play_action", pending.get("bet_action")) == "BET" else None
-                if _candidate is not None:
-                    _candidate["play_action"] = "BET"
-                _module_path = _WitnessPath(__file__).resolve().with_name("v71_witness.py")
-                import sys as _study_sys
-                from importlib.metadata import version as _study_version
-                _runtime = {"python": _study_sys.version, "pandas": _study_version("pandas"),
-                            "streamlit": _study_version("streamlit"), "timezone": LIVE_TIMEZONE,
-                            "stale_seconds": LIVE_STALE_SECONDS, "cutover": V70_CUTOVER_DAY_SEQ,
-                            "input_csv": INPUT_CSV_PATH, "sheet_id": SHEET_ID}
-                _build = hashlib.sha256(_WitnessPath(__file__).read_bytes() + _module_path.read_bytes() + _module_path.with_name("verify_v71_paper_audit.py").read_bytes() +
-                                        json.dumps(_runtime,sort_keys=True).encode()).hexdigest()
-                _study_db = os.environ.get("V71_PAPER_AUDIT_DB", "v71_paper_audit_186.sqlite3")
-                _records = _witness_update(_study_db, _build, _days, seq, _candidate)
-                _verified_report = _verify_audit(_study_db, _witness_anchor(_study_db))
-                _coverage = pd.DataFrame(_verified_report["days"]).rename(columns={"day":"DaySeq", "eligible_completed":"Eligible completed frontiers", "observed_completed":"Observed frontiers", "unobserved":"Unobserved frontiers"})
-                st.success("LOCAL AUDIT INTEGRITY PASS — verified database and anchor")
-                st.download_button("Export verified audit report", json.dumps(_verified_report, indent=2).encode("utf-8"), "v71_verified_audit.json", "application/json")
-                st.caption("Coverage counts only completed eligible frontiers; a missed refresh is NOT a skip.")
-                st.dataframe(_coverage, hide_index=True, use_container_width=True)
-                st.download_button("Export observation coverage", _coverage.to_csv(index=False).encode("utf-8"), "v71_coverage.csv", "text/csv")
-                st.success("SOURCE VERIFIED — paper observation only; no wager placed.")
-                st.caption("Verified frontier recorded. No future action or group displayed.")
-                st.info("OBSERVATION STATUS: RECORDED — no real wager")
-                _settled = _verified_report["settled_events"]
-                _wins = sum(x[3] for x in _settled)
-                _w1, _w2, _w3 = st.columns(3)
-                _w1.metric("Completed frontiers observed", int(_coverage["Observed frontiers"].sum()) if not _coverage.empty else 0)
-                _w2.metric("Settled forecasts", len(_settled))
-                _w3.metric("Observed accuracy", f"{100*_wins/len(_settled):.1f}%" if _settled else "N/A")
-                st.caption("App observation time is not independent proof of external round-close time or placed wagers. No backfilled forecasts counted. No automatic strategy activation.")
-                if _settled:
-                    _df = pd.DataFrame(_settled, columns=["DaySeq", "Open Round", "Observed epoch", "WIN", "Settled epoch"])
-                    st.dataframe(_df.tail(100), use_container_width=True, hide_index=True)
-                    st.download_button("Export settled observations", _df.to_csv(index=False).encode("utf-8"), "v71_observed_settled.csv", "text/csv")
+                _ok, _why = _v10_verify_source_before_bet(seq, day_date, numbers, hist_sig)
+                if not _ok:
+                    st.warning("SOURCE RECHECK FAILED — observation paused: " + str(_why))
+                else:
+                    _days = {int(d): [int(n) for n in a] for d, _, a in _validated_numbers_by_day(hdf, seq)}
+                    _days[seq] = [int(n) for n in numbers]
+                    _candidate = dict(pending) if pending is not None and pending.get("play_action", pending.get("bet_action")) == "BET" else None
+                    if _candidate is not None:
+                        _candidate["play_action"] = "BET"
+                    _module_path = _WitnessPath(__file__).resolve().with_name("v71_witness.py")
+                    import sys as _study_sys
+                    from importlib.metadata import version as _study_version
+                    _runtime = {"python": _study_sys.version, "pandas": _study_version("pandas"),
+                                "streamlit": _study_version("streamlit"), "timezone": LIVE_TIMEZONE,
+                                "stale_seconds": LIVE_STALE_SECONDS, "cutover": V70_CUTOVER_DAY_SEQ,
+                                "input_csv": INPUT_CSV_PATH, "sheet_id": SHEET_ID}
+                    _build = hashlib.sha256(_WitnessPath(__file__).read_bytes() + _module_path.read_bytes() + _module_path.with_name("verify_v71_paper_audit.py").read_bytes() +
+                                            json.dumps(_runtime,sort_keys=True).encode()).hexdigest()
+                    _study_db = os.environ.get("V71_PAPER_AUDIT_DB", "v71_paper_audit_187.sqlite3")
+                    _records = _witness_update(_study_db, _build, _days, seq, _candidate)
+                    _verified_report = _verify_audit(_study_db, _witness_anchor(_study_db))
+                    _coverage = pd.DataFrame(_verified_report["days"]).rename(columns={"day":"DaySeq", "eligible_completed":"Eligible completed frontiers", "observed_completed":"Observed frontiers", "unobserved":"Unobserved frontiers"})
+                    st.success("LOCAL AUDIT INTEGRITY PASS — verified database and anchor")
+                    st.download_button("Export verified audit report", json.dumps(_verified_report, indent=2).encode("utf-8"), "v71_verified_audit.json", "application/json")
+                    st.caption("Coverage counts only completed eligible frontiers; a missed refresh is NOT a skip.")
+                    st.dataframe(_coverage, hide_index=True, use_container_width=True)
+                    st.download_button("Export observation coverage", _coverage.to_csv(index=False).encode("utf-8"), "v71_coverage.csv", "text/csv")
+                    st.success("SOURCE VERIFIED — paper observation only; no wager placed.")
+                    st.caption("Verified frontier recorded. No future action or group displayed.")
+                    st.info("OBSERVATION STATUS: RECORDED — no real wager")
+                    _settled = _verified_report["settled_events"]
+                    _wins = sum(x[3] for x in _settled)
+                    _w1, _w2, _w3 = st.columns(3)
+                    _w1.metric("Completed frontiers observed", int(_coverage["Observed frontiers"].sum()) if not _coverage.empty else 0)
+                    _w2.metric("Settled forecasts", len(_settled))
+                    _w3.metric("Observed accuracy", f"{100*_wins/len(_settled):.1f}%" if _settled else "N/A")
+                    st.caption("App observation time is not independent proof of external round-close time or placed wagers. No backfilled forecasts counted. No automatic strategy activation.")
+                    if _settled:
+                        _df = pd.DataFrame(_settled, columns=["DaySeq", "Open Round", "Observed epoch", "WIN", "Settled epoch"])
+                        st.dataframe(_df.tail(100), use_container_width=True, hide_index=True)
+                        st.download_button("Export settled observations", _df.to_csv(index=False).encode("utf-8"), "v71_observed_settled.csv", "text/csv")
+        except Exception as audit_exc:
+            st.warning(f"PAPER AUDIT PAUSED — {audit_exc}")
+            st.info("Replay remains available below. No verified observation is claimed for this refresh. Restore the matching study files, or explicitly initialize a NEW study on durable storage. Never reset an existing study.")
         st.markdown("### TODAY — completed round simulation (not actual wagers)")
+        st.caption("REPLAY ONLY — independent of audit availability; not verified prospective results.")
         _today = pd.DataFrame(_witness_completed_rounds(rows, numbers))
         st.caption("BET/SKIP/NO SIGNAL describes completed-round replay only. SKIP with WIN means the engine prediction was correct but excluded; it does not earn P/L. Pending predictions are omitted.")
         if not _today.empty:
