@@ -34,7 +34,7 @@ import streamlit.components.v1 as components
 # ============================================================
 
 st.set_page_config(
-    page_title="V69.5 Profit Guard DAY_SEQ",
+    page_title="V71.18.9 — PAPER AUDIT",
     layout="wide"
 )
 
@@ -63,7 +63,7 @@ LIVE_START_ROUND = 180
 # V4.4: calculation is stateless. Every refresh replays R1..current from the
 # fresh immutable Google snapshot, exactly like the Excel/backtest path.
 STATELESS_REPLAY_LIVE = True
-BUILD_TAG = "V71.18.2 | LIVE101 | V10.12.9 FAST TRUE NO CACHE | FULL HISTORY | 112211+111 CONFIRM | FIRST-BET X2 ONLY | RESTART STALE GUARD | DATE FIX | SAFE CONT + QUALITY RESCUE | STOPLOSS-OFF | TARGET 2.5/12.5 | LIVE-ONLY"
+BUILD_TAG = "V71.18.9 REPLAY + PAPER AUDIT 2026-12-02 + AI CUSUM8 SHADOW 2026-11-24 | LIVE101 | V10.12.9 FAST TRUE NO CACHE | FULL HISTORY | 112211+111 CONFIRM | FIRST-BET X2 ONLY | RESTART STALE GUARD | DATE FIX | SAFE CONT + QUALITY RESCUE | STOPLOSS-OFF | TARGET 2.5/12.5 | LIVE-ONLY"
 
 # V70 causal switch: evaluated only after the just-settled REAL/CANDIDATE trade is LOSS.
 # Uses only window statistics available at the current round after update_one_round().
@@ -112,7 +112,7 @@ V70_LIVE_DAILY_PROFIT_LOCK = 10.0
 KEEP_WIN_ROUNDS = 4
 DATASET_RESET_ANCHOR_LEN = 32
 LIVE_TIMEZONE = "Asia/Phnom_Penh"
-STATE_VERSION = "V71_18_2_LIVE101_D49_V1"
+STATE_VERSION = "V71_18_3_FIXED_DEFAULT_WITNESS_V1"
 # V3.5 is a clean state boundary because the dataset model changes from
 # CLEAR-B daily replacement to append-only DAY_SEQ. Never import an older
 # live ledger into the new DAY_SEQ engine.
@@ -153,7 +153,7 @@ COMPATIBLE_STATE_VERSIONS = {STATE_VERSION}
 # token_uri = "https://oauth2.googleapis.com/token"
 # auth_provider_x509_cert_url = "https://www.googleapis.com/oauth2/v1/certs"
 # client_x509_cert_url = "..."
-STATE_FILE = os.environ.get("V69_STATE_FILE", "v69_live_state.json")
+STATE_FILE = os.environ.get("V71_WITNESS_STATE_FILE", "v71_default_witness_state.json")
 # Durable local mirror / WAL. Written BEFORE remote Google State so an ambiguous
 # remote write cannot cause a restart to replay a round from an older state.
 STATE_WAL_FILE = os.environ.get("V69_STATE_WAL_FILE", STATE_FILE + ".wal")
@@ -162,7 +162,7 @@ STATE_WAL_FILE = os.environ.get("V69_STATE_WAL_FILE", STATE_FILE + ".wal")
 # unavailable after a fresh deployment, LIVE fails closed until one raw change
 # is observed, preventing a process restart from making stale data look fresh.
 RAW_OBSERVATION_FILE = os.environ.get(
-    "V10_RAW_OBSERVATION_FILE", STATE_FILE + ".raw_observation.json"
+    "V71_WITNESS_RAW_FILE", STATE_FILE + ".raw_observation.json"
 )
 # V71.4 physical-frontier journal
 FRONTIER_JOURNAL_CUTOVER_DAY_SEQ = 49
@@ -710,7 +710,9 @@ MAX_ROUNDS_PER_DAY = 288
 # on every refresh. Only completed-history replay may be reused when its raw
 # fingerprint is byte-for-byte identical.
 VERIFIED_HISTORY_REPLAY_MEMO = False
-LIVE_STALE_SECONDS = int(os.environ.get("LIVE_STALE_SECONDS", "720") or 720)
+# 300s is still NOT evidence that the game round is open; use only as a source-activity guard.
+# A verified external round-close timestamp / actual wager receipt is NOT integrated.
+LIVE_STALE_SECONDS = int(os.environ.get("LIVE_STALE_SECONDS", "300") or 300)
 VERIFIED_REPLAY_VERSION = "V6_HISTORY_RAW_HASH_1"
 
 
@@ -1038,6 +1040,9 @@ def _load_day_seq_sheet_snapshot() -> tuple[pd.DataFrame, int, str, list[int]]:
     if not idxs:
         st.warning("Current DAY_SEQ has no rows.")
         return df, current_seq, "", []
+    if len(idxs) > MAX_ROUNDS_PER_DAY:
+        st.error(f"LIVE DATA ERROR D{current_seq}: {len(idxs)} rows exceeds {MAX_ROUNDS_PER_DAY} rounds. WAIT / NO BET.")
+        st.stop()
 
     # Strictly preserve Sheet row order. Current day must start at round 1 and
     # rounds must be contiguous 1..N. This catches accidental sorting/mixing.
@@ -1045,6 +1050,9 @@ def _load_day_seq_sheet_snapshot() -> tuple[pd.DataFrame, int, str, list[int]]:
     rounds: list[int] = []
     dates: list[str] = []
     for pos, i in enumerate(idxs, start=1):
+        if pos > MAX_ROUNDS_PER_DAY:
+            st.error(f"LIVE DATA ERROR D{current_seq}: R{pos} exceeds R{MAX_ROUNDS_PER_DAY}. WAIT / NO BET.")
+            st.stop()
         raw_r = c_round.iloc[i]
         raw_n = c_number.iloc[i]
         try:
@@ -1066,15 +1074,16 @@ def _load_day_seq_sheet_snapshot() -> tuple[pd.DataFrame, int, str, list[int]]:
             # A blank tail is normal. A blank/invalid row followed by any valid
             # Number in the same DAY_SEQ is a data gap and must fail-stop rather
             # than silently treating the earlier row as the live frontier.
-            later_valid = False
+            later_nonblank = False
             for j in idxs[pos:]:
-                if _parse_number_value(c_number.iloc[j]) is not None:
-                    later_valid = True
+                later_raw = c_number.iloc[j]
+                if later_raw is not None and str(later_raw).strip().lower() not in {"", "nan", "nat", "none"}:
+                    later_nonblank = True
                     break
-            if later_valid:
+            if later_nonblank:
                 st.error(
-                    f"LIVE DATA GAP DaySeq {current_seq}: round {pos} is blank/invalid "
-                    "but a later round has a Number. Engine stopped."
+                    f"LIVE DATA GAP DaySeq {current_seq}: R{pos} blank but "
+                    "a later row contains data, including an invalid Number. WAIT / NO BET."
                 )
                 st.stop()
             break
@@ -1116,17 +1125,25 @@ def _extract_day_seq_snapshot_from_df(df: pd.DataFrame, target_seq: int) -> tupl
     for pos, i in enumerate(idxs, start=1):
         raw_r = df.iloc[i, 0]
         try:
-            rr = int(float(str(raw_r).replace(",", ".")))
+            rv = float(str(raw_r).replace(",", "."))
+            rr = int(rv) if math.isfinite(rv) and rv.is_integer() else -1
         except Exception:
             rr = -1
-        if rr != pos:
-            st.error(f"DAY BOUNDARY ERROR DaySeq {target_seq}: expected round {pos}, found {raw_r!r}.")
+        if pos > MAX_ROUNDS_PER_DAY or rr != pos:
+            st.error(f"DAY BOUNDARY ERROR DaySeq {target_seq}: expected integer round R{pos} within R{MAX_ROUNDS_PER_DAY}, got {raw_r!r}.")
             st.stop()
-        n = _parse_number_value(df.iloc[i, 1])
+        raw_n = df.iloc[i, 1]
+        n = _parse_number_value(raw_n)
         if n is None:
-            later_valid = any(_parse_number_value(df.iloc[j, 1]) is not None for j in idxs[pos:])
-            if later_valid:
-                st.error(f"DAY BOUNDARY GAP DaySeq {target_seq}: round {pos} blank/invalid but later Number exists.")
+            if raw_n is not None and str(raw_n).strip().lower() not in {"", "nan", "nat", "none"}:
+                st.error(f"DAY BOUNDARY INVALID NUMBER D{target_seq} R{pos}: {raw_n!r}.")
+                st.stop()
+            later_nonblank = any(
+                df.iloc[j, 1] is not None and str(df.iloc[j, 1]).strip().lower() not in {"", "nan", "nat", "none"}
+                for j in idxs[pos:]
+            )
+            if later_nonblank:
+                st.error(f"DAY BOUNDARY GAP D{target_seq} R{pos}: blank followed by a nonblank Number or invalid value.")
                 st.stop()
             break
         nums.append(n)
@@ -7201,27 +7218,8 @@ def _adaptive_counterfactual(ledger, prev_day_bet_profit: float) -> dict:
     return out
 
 def _adaptive_select_choices(prior_items: list[dict]) -> dict:
-    defaults=_adaptive_defaults()
-    if not prior_items: return defaults
-    current=dict(prior_items[-1].get("adaptive_choices",defaults) or defaults); hist=list(prior_items[-ADAPTIVE_LOOKBACK_DAYS:]); selected=dict(current)
-    sets={"G1":[str(x) for x in range(4,27)],"G2":[str(x) for x in range(4,27)],"G3":["BASE","GAP8"],"G4":["BASE"]+[str(x) for x in range(4,27)]}
-    for gkey,opts in sets.items():
-        scores={}; obs={}
-        for opt in opts:
-            vals=[]
-            for item in hist:
-                vals.append(float(dict(dict(item.get("adaptive_cf",{}) or {}).get(gkey,{}) or {}).get(str(opt),0.0) or 0.0))
-            obs[opt]=sum(1 for v in vals if abs(v)>1e-9)
-            comp=0.0
-            if gkey in {"G1","G2"}: comp=0.02*abs(int(opt)-20)
-            elif gkey=="G4" and opt!="BASE": comp=0.20+0.04*abs(int(opt)-20)
-            scores[opt]=sum(vals)-ADAPTIVE_NEG_DAY_PENALTY*sum(1 for v in vals if v<0.0)-comp
-        eligible=[o for o in opts if obs[o]>=ADAPTIVE_MIN_OBS_DAYS]
-        if not eligible: continue
-        best=max(eligible,key=lambda o:scores[o]); cur=str(current.get(gkey,defaults[gkey])); cur_score=scores.get(cur,float("-inf"))
-        if best!=cur and scores[best]<cur_score+ADAPTIVE_SWITCH_MARGIN: best=cur
-        selected[gkey]=best if gkey=="G3" or (gkey=="G4" and best=="BASE") else ("BASE" if gkey=="G4" and best=="BASE" else int(best))
-    return selected
+    """Frozen default configuration for prospective observation; no parameter selection."""
+    return _adaptive_defaults()
 
 
 # ============================================================================
@@ -8157,6 +8155,114 @@ def _color_after_loss24_live_apply(
 # deterministic gate is applied to completed HISTORY and today's fresh replay.
 # Do not switch policies mid-day if actual wagers have been placed; historical
 # simulation may change, but external wagers are never retroactively changed.
+
+# ============================================================
+# V71 AI CUSUM SHADOW — READ-ONLY LIVE RISK MONITOR
+# ============================================================
+# Pinned experiment from D1-D79; NOT proven outside the optimization sample.
+# This module observes FINAL baseline BET signals including GROUP COLD and x2.
+# It never alters play_action, stake, target, Engine or live authorizations.
+# Only completed past BET results are used to calculate the CURRENT alert.
+AI_CUSUM_SHADOW_ONLY = True
+AI_CUSUM_P_NORMAL = 0.50
+AI_CUSUM_P_BAD = 0.25
+AI_CUSUM_LOG_LIMIT = math.log(20.0)
+AI_CUSUM_PAUSE_BETS = 8
+AI_SHADOW_POLICY_VERSION = "CUSUM_8_SHADOW_2026_11_24_V1"
+
+
+def _ai_shadow_cusum8(prior_days, today_rows, current_seq, current_round):
+    """Read-only, causal policy replay through current observed frontier.
+
+    Historical events are produced by the same frozen baseline policy replay.
+    Current day includes only settled outcomes or an eligible PENDING Rcurrent.
+    A missing/inconsistent historical event list raises rather than inventing
+    an AI state. Historical results are simulations, not betting receipts.
+    """
+    count = 0
+    score = 0.0
+    countdown = 0
+    triggered = []
+    latest_today = None
+    skipped_today = 0
+    evaluated_today = 0
+    all_events = []
+    for day in list(prior_days or []):
+        seq = int(day.get("day_seq", 0) or 0)
+        if not 1 <= seq < int(current_seq):
+            raise ValueError("AI SHADOW historical sequence invalid")
+        if "ai_shadow_settled_bets" not in day:
+            raise ValueError("AI SHADOW historical tape missing; rebuild history from raw")
+        for r in list(day["ai_shadow_settled_bets"]):
+            all_events.append((seq, int(r["open_round"]), str(r["status"]), True))
+    for row in list(today_rows or []):
+        action = str(row.get("play_action", row.get("bet_action", "SKIP")) or "SKIP").upper()
+        if action != "BET":
+            continue
+        r = int(row.get("open_round", 0) or 0)
+        status = str(row.get("status", "") or "").upper()
+        if status not in {"WIN", "LOSS", "PENDING"}:
+            raise ValueError(f"AI SHADOW invalid live BET status R{r}: {status}")
+        if r > int(current_round):
+            raise ValueError("AI SHADOW future OPEN in today replay")
+        if status in {"WIN", "LOSS"}:
+            s = int(row.get("settle_round", 0) or 0)
+            if s != r + 1 or s > int(current_round):
+                raise ValueError(f"AI SHADOW future or invalid settlement R{r}/R{s}")
+        elif r != int(current_round):
+            raise ValueError(f"AI SHADOW stale pending R{r} != R{current_round}")
+        all_events.append((int(current_seq), r, status, False))
+    all_events.sort(key=lambda x: (x[0], x[1]))
+    last_open = None
+    for seq, rnd, status, hist in all_events:
+        key = (seq, rnd)
+        if key == last_open:
+            raise ValueError(f"AI SHADOW duplicate original BET D{seq}/R{rnd}")
+        last_open = key
+        if countdown:
+            advice = "SHADOW_SKIP"
+            countdown -= 1
+            if seq == int(current_seq):
+                skipped_today += 1
+        else:
+            advice = "SHADOW_ALLOW"
+        if seq == int(current_seq):
+            latest_today = {"round": rnd, "status": status, "advice": advice}
+            evaluated_today += 1
+        # Settlement of THIS entry becomes available only at R(open+1).
+        # The next candidate is opened strictly after/open at that frontier.
+        if status in {"WIN", "LOSS"}:
+            win = int(status == "WIN")
+            score = max(0.0, score + (math.log(AI_CUSUM_P_BAD / AI_CUSUM_P_NORMAL)
+                if win else math.log((1.0 - AI_CUSUM_P_BAD) / (1.0 - AI_CUSUM_P_NORMAL))))
+            count += 1
+            if score >= AI_CUSUM_LOG_LIMIT:
+                triggered.append({"day_seq":seq, "settle_round":rnd+1})
+                score = 0.0
+                countdown = AI_CUSUM_PAUSE_BETS
+        elif status != "PENDING":
+            raise ValueError("AI SHADOW invalid tape status")
+    return {"policy": AI_SHADOW_POLICY_VERSION, "settled_bets": count,
+            "score": round(score, 5), "pending_pause_bets": countdown,
+            "trigger_count": len(triggered), "last_trigger":triggered[-1] if triggered else None,
+            "today_candidates": evaluated_today, "today_skipped": skipped_today,
+            "latest_today": latest_today,
+            "shadow_for_next_bet": "SHADOW_SKIP" if countdown else "SHADOW_ALLOW"}
+
+
+def _ai_shadow_historical_bet_tape(rows):
+    output = []
+    for row in list(rows or []):
+        action = str(row.get("play_action", row.get("bet_action", "SKIP")) or "SKIP").upper()
+        status = str(row.get("status", "") or "").upper()
+        if action == "BET" and status in {"WIN", "LOSS"}:
+            op = int(row.get("open_round", 0) or 0)
+            sr = int(row.get("settle_round", 0) or 0)
+            if sr != op + 1:
+                raise ValueError(f"AI SHADOW history invalid settlement R{op}/R{sr}")
+            output.append({"open_round": op, "status": status})
+    return sorted(output, key=lambda x: x["open_round"])
+
 APP36_GROUP_COLD_MODE = "ACTIVE"  # ACTIVE from D1 in simulated history and today; SHADOW available for audit.
 APP36_GROUP_COLD_POLICY_REV = "GROUP_COLD_ALL_DAYS_V1"
 
@@ -8391,6 +8497,8 @@ def _history_live_build_prior(history_df: pd.DataFrame, current_seq: int, _force
             "history_live_physical_profit": physical_profit,
             "history_live_pattern_play_profit": pattern_play_profit,
             "history_live_balanced_stake_profit": balanced_stake_profit,
+            # Read-only AI observation tape. Never used by the V71 decision path.
+            "ai_shadow_settled_bets": _ai_shadow_historical_bet_tape(balanced_rows),
             "group_cold_policy_mode": ("ACTIVE" if _app36_group_cold_active_day(seq) else "SHADOW"),
             "group_cold_baseline_pnl": baseline_color_profit,
             "group_cold_shadow_pnl": float(combo_stats["profit"]),
@@ -8452,6 +8560,14 @@ def _v10_verify_source_before_bet(day_seq: int, day_date: str, numbers: list[int
     A changed or unreachable source always blocks the operator BET display.
     """
     try:
+        # AUDIT 2026-11-20: a valid DAY_SEQ is not proof of the current local date.
+        # Never authorize an old calendar day's BET after midnight Cambodia time.
+        local_today = datetime.now(ZoneInfo(LIVE_TIMEZONE)).date().isoformat()
+        if str(day_date or "") != local_today:
+            return False, (
+                f"LOCAL DATE MISMATCH: source_day={day_date!r}, "
+                f"Cambodia_today={local_today}. WAIT / NO BET"
+            )
         _df, check_seq, check_date, check_nums = _load_day_seq_sheet_snapshot()
         if int(check_seq or 0) != int(day_seq):
             return False, f"DATA DAYSEQ CHANGED D{day_seq} -> D{check_seq}"
@@ -8706,6 +8822,56 @@ def _v10_no_cache_frontier_signal(pending, current_round: int) -> dict:
     return result
 
 
+def _witness_source_checks(ctx, day_date, local_date, input_csv_path):
+    """Diagnostic breakdown of the existing witness gate; all checks must pass."""
+    return [
+        ("MARKER_SAVED", bool(getattr(ctx, "live_raw_observation_marker_saved", False)), "Raw marker could not be committed; check writable storage and concurrent instances."),
+        ("SOURCE_FRESH", not bool(getattr(ctx, "live_raw_is_stale", False)), "Number snapshot is stale; verify Google Sheet is updating."),
+        ("WARMUP_COMPLETE", not bool(getattr(ctx, "live_raw_observation_warmup_required", False)), "First observation has unknown age; a genuine new Number is required."),
+        ("NO_ROLLBACK", not bool(getattr(ctx, "live_raw_snapshot_regressed", False)), "Source DaySeq/Round is behind the accepted marker."),
+        ("NO_SAME_ROUND_EDIT", not bool(getattr(ctx, "live_raw_snapshot_revised_same_frontier", False)), "Number changed at the same frontier."),
+        ("PREFIX_UNCHANGED", not bool(getattr(ctx, "live_raw_prior_prefix_revised", False)), "A previously accepted Number was changed."),
+        ("NOT_REVOKED", not bool(getattr(ctx, "live_raw_snapshot_revoked", False)), "This source signature was previously revoked."),
+        ("GOOGLE_SOURCE", not input_csv_path, "Offline CSV input is configured; it cannot be used for prospective observation."),
+        ("CAMBODIA_DATE", day_date == local_date, "Sheet date differs from Cambodia local date."),
+    ]
+
+
+def _witness_completed_rounds(rows, numbers):
+    """Retrospective simulation only. Never export PENDING or future predictions."""
+    by_round = {}
+    for r in rows:
+        if str(r.get("status", "")).upper() not in {"WIN", "LOSS"}:
+            continue
+        target = int(r.get("settle_round") or 0)
+        op = int(r.get("open_round") or 0)
+        if not (1 <= op < target <= len(numbers) and target == op + 1):
+            continue
+        if target in by_round:
+            raise ValueError(f"Duplicate settled replay row R{target}")
+        by_round[target] = r
+    out = []
+    running = 0.0
+    for target, n in enumerate(numbers, 1):
+        r = by_round.get(target)
+        action = str(r.get("play_action", r.get("bet_action", "SKIP"))).upper() if r else "NO SIGNAL"
+        gain = float(r.get("play_profit", 0.0) or 0.0) if r else 0.0
+        running = round(running + gain, 2)
+        # Read the settled ledger's stake, never infer a wager from the result.
+        stake = r.get("stake_multiplier") if r and action == "BET" else 0.0
+        stake_label = str(r.get("stake_label") or "UNKNOWN") if r and action == "BET" else "—"
+        out.append({"Round": target, "Replay action": action,
+                    "Replay group": int(r["group"]) if r else None,
+                    "Stake (simulated)": stake_label, "Stake units (simulated)": stake,
+                    "Replay result": str(r["status"]) if r else "—",
+                    "Simulated P/L": round(gain, 2), "Cumulative sim P/L": running,
+                    "Number": int(n), "Actual Group": (int(n)-1)//3+1,
+                    "Open Round": int(r["open_round"]) if r else None,
+                    "Reason": str(r.get("reason", "")) if r else "No settled engine signal",
+                    "Stake reason": str(r.get("stake_reason", "")) if r else ""})
+    return out
+
+
 def render_history_live_authoritative(manager) -> None:
     """Render the ONLY authoritative physical action for V10.
 
@@ -8713,10 +8879,10 @@ def render_history_live_authoritative(manager) -> None:
     current-day Numbers R1..observed frontier. Completed-day replay is reused
     only when raw source+DaySeq+policy match. Any uncertainty fails closed.
     """
-    st.markdown("# 🚀 V10.12.9 TODAY FULL REPLAY + VERIFIED HISTORY + SAME-DAY LIVE SOURCE SYNC")
+    st.markdown("# V71.18.9 — REPLAY + PAPER AUDIT")
     st.caption(
         "FRESH REPLAY OF TODAY'S R1→CURRENT ON EVERY REFRESH; COMPLETED HISTORY MEMOIZED IF UNCHANGED. "
-        "AUTHORITATIVE PHYSICAL ACTION • raw history D1→yesterday + current R1→frontier • "
+        "READ-ONLY OBSERVATION • raw history D1→yesterday + current R1→frontier • "
         "STOP-LOSS -2.5 OFF • POSITIVE PROFIT LOCK ON • TODAY R1→CURRENT ALWAYS FRESH • HISTORY VERIFIED MEMO • FROZEN RULE"
     )
 
@@ -8851,586 +9017,157 @@ def render_history_live_authoritative(manager) -> None:
             return
         pending = pending_rows[0] if pending_rows else None
 
-        # Deterministic source/action signatures shown to operator.
-        raw_sig = make_numbers_signature(numbers)
-        action_payload = {
-            "rule": (
-                "V10_12_9_HL_112211_111_CONFIRM_FIRST_BET_X2_COLOR_AFTERLOSS24_D1"
-                if color_live_active else "V10_12_9_HL_112211_111_CONFIRM_FIRST_BET_X2"
-            ),
-            "group_cold_mode": ("ACTIVE" if _app36_group_cold_active_day(seq) else "SHADOW"),
-            "day_seq": seq,
-            "day_date": day_date,
-            "round": current_round,
-            "history_sig": hist_sig,
-            "raw_sig": raw_sig,
-            "prev_physical": round(float(prev_physical), 2),
-            "choices": choices,
-            "pending": pending or {},
-        }
-        action_sig = hashlib.sha256(
-            json.dumps(action_payload, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()
-
-        # A fresh calculation marker -- NOT a durable live marker and NOT an
-        # authorization to bet. This runs after the full TODAY replay, hence
-        # every Refresh shows exactly which source prefix was just calculated.
-        st.markdown("### 🔄 TODAY NO CACHE — FRESH REPLAY")
-        _nr1, _nr2, _nr3 = st.columns(3)
-        _nr1.metric("DAY / SOURCE FRONTIER", f"D{seq} / R{current_round}")
-        _nr2.metric("TODAY REPLAY SAFE P/L", f"{balanced_play_pnl:+.1f}")
-        _nr3.metric("TODAY REPLAY TRADE ROWS", str(len(rows)))
-        st.caption(
-            f"JUST REPLAYED R1–R{current_round} FROM CURRENT NUMBERS | "
-            f"RAW SHA-256={raw_sig[:16]} | HIST SHA-256={hist_sig[:16]} | "
-            "TODAY REPLAY: NO CACHE ON EVERY REFRESH. "
-            "LIVE PERMISSION IS AN INDEPENDENT SOURCE/ORDER SAFETY CHECK."
-        )
+        # V71 live audit guard: no operator-facing candidate until the exact
+        # one-round lifecycle is well-formed. This does NOT change trade policy.
         if pending is not None:
-            _cp = str(pending.get("play_action", pending.get("bet_action", "SKIP")) or "SKIP").upper()
-            _cg = int(pending.get("group", 0) or 0)
-            _cs = str(pending.get("stake_label", "—") or "—")
-            st.caption(
-                f"FRESH NO-CACHE CANDIDATE (check EXECUTION STATUS separately): "
-                f"R{current_round}→R{current_round+1}, {_cp}, G{_cg}, {_cs}. "
-                "See LIVE DECISION below for whether any action is permitted."
-            )
+            _pending_open = int(pending.get("open_round", -1) or -1)
+            _pending_group = int(pending.get("group", 0) or 0)
+            _pending_target = _pending_open + 1
+            _pending_act = str(pending.get("play_action", pending.get("bet_action", "SKIP")) or "SKIP").upper()
+            _pending_stake = str(pending.get("stake_label", "") or "").lower()
+            if not (
+                _pending_open == current_round
+                and 180 <= _pending_open < MAX_ROUNDS_PER_DAY
+                and _pending_target == current_round + 1
+                and 1 <= _pending_group <= 4
+                and _pending_act in {"BET", "SKIP"}
+                and str(pending.get("status", "")).upper() == "PENDING"
+                and (_pending_act != "BET" or _pending_stake in {"x1", "x2"})
+            ):
+                st.error("PAPER LIVE SELF-CHECK FAILED: pending round/group/stake inconsistent. WAIT / NO BET.")
+                return
 
-        hist_physical = [float(x.get("history_live_physical_profit", 0.0) or 0.0) for x in prior]
-        hist_pattern_play = [float(x.get("history_live_pattern_play_profit", x.get("history_live_physical_profit", 0.0)) or 0.0) for x in prior]
-        hist_total = round(sum(hist_physical), 2)
-        hist_neg = sum(1 for x in hist_physical if x < 0.0)
-        hist_streak = _negative_day_streak(hist_physical)
-        hist_dd = _equity_max_drawdown(hist_physical)
-
-        _engine_positive_lock_reached = float(engine_profit) >= float(lock)
-        _physical_lock_reached = float(pnl) >= float(lock)
-        st.caption(
-            f"D{seq} {day_date or ''} | R{current_round}/288 | HISTORY={replayed} days | "
-            f"V10 REPLAY P/L={pnl:+.1f} | ENGINE={float(engine_profit):+.1f} | "
-            f"PREV V10 PHYSICAL={float(prev_physical):+.1f} | POSITIVE TARGET={float(lock):+.1f}"
-        )
-        st.caption(
-            "RISK STATE: STOP-LOSS -2.5 = OFF | "
-            + (
-                f"POSITIVE PROFIT LOCK = REACHED ({float(engine_profit):+.1f} >= {float(lock):+.1f})"
-                if _physical_lock_reached
-                else (
-                    f"ENGINE TARGET REACHED; PHYSICAL CONTINUATION OPEN ({float(pnl):+.1f} < {float(lock):+.1f})"
-                    if _engine_positive_lock_reached
-                    else f"POSITIVE PROFIT LOCK = OPEN (ENGINE {float(engine_profit):+.1f} < {float(lock):+.1f})"
-                )
-            )
-        )
-        st.caption(
-            "P/L NOTE: V10 REPLAY P/L is the deterministic V10 replay from R1. "
-            "If V10 was deployed after earlier bets were already placed with V7, those pre-deploy real bets are NOT included in this V10 strategy P/L."
-        )
-        st.caption(
-            f"HISTORY CHECK: total={hist_total:+.1f} | negative days={hist_neg} | "
-            f"max neg streak={hist_streak} | DD={hist_dd:+.1f} | "
-            f"G1=P{choices.get('G1')} G2=WR{choices.get('G2')} G3={choices.get('G3')} G4={choices.get('G4')}"
-        )
-        st.caption(
-            f"CHECKSUM RAW={_short_hash(raw_sig)} | HIST={_short_hash(hist_sig)} | "
-            f"ACTION={_short_hash(action_sig)} | SELF-CHECK=PASS"
-        )
-        st.caption(
-            f"FROZEN RULE: recovery if Engine/Physical <= {HISTORY_LIVE_RECOVERY_TRIGGER:+.1f} "
-            f"requires CONF>={HISTORY_LIVE_RECOVERY_CONF_MIN:.2f}; "
-            f"G3 KEEP_AFTER_WIN skip; G4 P20>={HISTORY_LIVE_G4_P20_MIN:.1f} "
-            f"and STAB>={HISTORY_LIVE_G4_STABILITY_MIN:.2f}; "
-            f"after negative day skip first {HISTORY_LIVE_PREV_NEG_G2_SKIP} eligible G2; "
-            f"after ENGINE target: baseline G2 CONF>={HISTORY_LIVE_CONTINUATION_CONF_MIN:.2f}; "
-            f"plus max {HISTORY_LIVE_RESCUE_MAX_EXTRA} rescue: "
-            f"G4 CONF>={HISTORY_LIVE_RESCUE_G4_CONF_MIN:.2f}/P20>={HISTORY_LIVE_RESCUE_G4_P20_MIN:.1f}/STAB>={HISTORY_LIVE_RESCUE_G4_STABILITY_MIN:.2f} "
-            f"or G2 CONF>={HISTORY_LIVE_RESCUE_G2_CONF_MIN:.2f}/P20>={HISTORY_LIVE_RESCUE_G2_P20_MIN:.1f}/STAB>={HISTORY_LIVE_RESCUE_G2_STABILITY_MIN:.2f}, until physical target."
-        )
-
-        # V10.4 OPERATOR PANEL: ALWAYS show round/target/action/group before any
-        # normal WAIT return. Strategy is unchanged; this is display-only.
-        raw_stale = bool(getattr(manager.ctx, "live_raw_is_stale", False))
-        raw_age = float(getattr(manager.ctx, "live_raw_observed_age_seconds", 0.0) or 0.0)
-        raw_warmup = bool(getattr(manager.ctx, "live_raw_observation_warmup_required", False))
-        raw_regressed = bool(getattr(manager.ctx, "live_raw_snapshot_regressed", False))
-        raw_revised_same_frontier = bool(getattr(manager.ctx, "live_raw_snapshot_revised_same_frontier", False))
-        raw_revoked = bool(getattr(manager.ctx, "live_raw_snapshot_revoked", False))
-        raw_prior_prefix_revised = bool(getattr(manager.ctx, "live_raw_prior_prefix_revised", False))
-        raw_prev_round_count = int(getattr(manager.ctx, "live_raw_previous_round_count", 0) or 0)
-        # Operational safety only: no LIVE action if the durable source witness
-        # could not be stored. Does not alter replay/profit or bet selection.
-        raw_marker_saved = bool(getattr(manager.ctx, "live_raw_observation_marker_saved", False))
-
-        # Display NEVER requires a SYNC click. Recalculated signal is shown
-        # from the just-replayed R1..current numbers below. This marker is only
-        # for the independent external-bet/duplicate safety decision.
-
-        # The second read is conditional: only a candidate BET needs a pre-BET
-        # cross-source check. SKIP/WAIT never incur this extra network read.
-        prebet_block_reason = ""
-        if (
-            raw_marker_saved and not raw_regressed and not raw_revised_same_frontier and not raw_revoked
-            and not raw_prior_prefix_revised and not raw_warmup and not raw_stale
-            and pending is not None and current_round < MAX_ROUNDS_PER_DAY
-            and int(pending.get("open_round", -1) or -1) == current_round
-            and str(pending.get("play_action", pending.get("bet_action", "SKIP")) or "SKIP").upper() == "BET"
-        ):
-            verified, why = _v10_verify_source_before_bet(seq, day_date, numbers, hist_sig)
-            if not verified:
-                prebet_block_reason = str(why or "FINAL SOURCE RECHECK DID NOT PASS")
-
-        _ui_target = None if current_round >= MAX_ROUNDS_PER_DAY else current_round + 1
-        _ui_action = "WAIT"
-        _ui_group = "—"
-        _ui_reason = ""
-        _ui_conf = None
-        _ui_p20 = None
-        _ui_stab = None
-        _ui_stake = "—"
-
-        if not raw_marker_saved:
-            _ui_reason = "RAW SOURCE MARKER WRITE FAILED — WAIT / NO BET"
-        elif prebet_block_reason:
-            _ui_reason = f"FINAL PRE-BET SOURCE VERIFY: {prebet_block_reason} — WAIT / NO BET"
-        elif raw_regressed:
-            _ui_reason = f"EXTERNAL BET LOCK: SOURCE R{current_round} < PREVIOUSLY SEEN R{raw_prev_round_count}"
-        elif raw_revoked:
-            _ui_reason = "SUPERSEDED NUMBER SNAPSHOT: LIVE WAIT UNTIL ACTUAL CURRENT DATA"
-        elif raw_revised_same_frontier:
-            _ui_reason = f"RAW NUMBER CHANGED AT SAME FRONTIER R{current_round} — WAIT FOR NEXT ROUND"
-        elif raw_prior_prefix_revised:
-            _ui_reason = (
-                f"PREVIOUSLY ACCEPTED NUMBERS CHANGED WHILE ROUND ADVANCED "
-                f"R{raw_prev_round_count}→R{current_round} — WAIT / VERIFY SOURCE"
-            )
-        elif raw_warmup:
-            _ui_reason = "RESTART/FRESH-DEPLOY WARMUP — WAIT FOR ONE RAW ROUND CHANGE"
-        elif raw_stale:
-            _ui_reason = f"DATA STALE ~{int(raw_age)}s"
-        elif current_round >= MAX_ROUNDS_PER_DAY:
-            _ui_reason = "DAY COMPLETE — WAIT FOR NEXT DAY"
-        elif current_round < LIVE_START_ROUND:
-            _ui_reason = f"BEFORE LIVE START R{LIVE_START_ROUND}"
-        elif pending is None:
-            _ui_reason = (
-                "POSITIVE PROFIT LOCK REACHED"
-                if _physical_lock_reached
-                else (
-                    "ENGINE TARGET REACHED — WAITING SAFE CONTINUATION / QUALITY RESCUE"
-                    if _engine_positive_lock_reached
-                    else "NO QUALIFYING PENDING HISTORY-LIVE TRADE"
-                )
-            )
-        else:
-            _pending_target = int(pending.get("open_round", 0) or 0) + 1
-            if _pending_target == current_round + 1 and _pending_target <= MAX_ROUNDS_PER_DAY:
-                _ui_target = _pending_target
-                _ui_action = str(pending.get("play_action", pending.get("bet_action", "SKIP")) or "SKIP").upper()
-                _ui_group = f"G{int(pending.get('group', 0) or 0)}"
-                _ui_reason = str(pending.get("reason", "") or "")
-                if str(pending.get("pattern_confirm_prefix", "") or ""):
-                    _ui_reason = (
-                        _ui_reason + "|" + str(pending.get("pattern112211_confirm_reason", "") or "")
-                    ).strip("|")
-                _ui_conf = float(pending.get("confidence", 0.0) or 0.0)
-                _ui_p20 = float(pending.get("p20", 0.0) or 0.0)
-                _ui_stab = float(pending.get("stability", 0.0) or 0.0)
-                _ui_stake = str(pending.get("stake_label", "—") or "—") if _ui_action == "BET" else "—"
+        # V71 PAPER PREVIEW: separate provisional model output from verified prospective evidence.
+        # The frozen engine is unchanged; observation is not authorization to wager.
+        st.markdown("### LIVE OBSERVATION — NO WAGER")
+        st.caption(f"D{seq} / R{current_round} | W6–22 frozen | Adaptive defaults frozen | current day replayed fresh")
+        st.caption("Paper forecasts are simulations, not wager instructions. Only forecasts recorded before the next Number is first observed count as prospective evidence.")
+        _local_date = datetime.now(ZoneInfo(LIVE_TIMEZONE)).date().isoformat()
+        _checks = _witness_source_checks(manager.ctx, day_date, _local_date, INPUT_CSV_PATH)
+        _safe = all(ok for _, ok, _ in _checks)
+        _dcol, _rcol, _ncol, _pcol = st.columns(4)
+        _dcol.metric("DAY SEQ", f"D{seq}")
+        _rcol.metric("CURRENT ROUND", f"R{current_round}")
+        _ncol.metric("NEXT NUMBER", f"R{current_round+1}" if current_round < MAX_ROUNDS_PER_DAY else "DAY COMPLETE")
+        _pcol.metric("TODAY SIMULATED P/L", f"{balanced_play_pnl:+.1f}")
+        st.caption(f"Sheet date: {day_date or 'MISSING'} | Cambodia date: {_local_date} | "
+                   f"Previous marker round: R{getattr(manager.ctx, 'live_raw_previous_round_count', 0)} | "
+                   f"Snapshot age: {float(getattr(manager.ctx, 'live_raw_observed_age_seconds', 0.0)):.1f}s / stale limit {LIVE_STALE_SECONDS}s")
+        with st.expander("SOURCE DIAGNOSTICS — guard status", expanded=not _safe):
+            st.dataframe(pd.DataFrame([{"Check": name, "Status": "PASS" if ok else "FAIL", "Detail": "OK" if ok else why}
+                                       for name, ok, why in _checks]), hide_index=True, use_container_width=True)
+        # Verify fresh source before showing any provisional paper forecast.
+        _paper_rechecked = False
+        _paper_recorded = False
+        _paper_reason = "SOURCE NOT VERIFIED"
+        # Audit failures must never hide completed-round replay. No auto-initialization.
+        try:
+            from v71_witness import update as _witness_update, START_DAY as _witness_start, _anchor as _witness_anchor
+            from verify_v71_paper_audit import verify as _verify_audit
+            from pathlib import Path as _WitnessPath
+            if seq < _witness_start:
+                _paper_reason = "OUTSIDE PROSPECTIVE STUDY"
+                st.info(f"D1–D{_witness_start-1} already examined. Prospective recording begins on D{_witness_start} or later.")
+            elif not _safe:
+                st.warning("WAIT / NO BET — SOURCE NOT VERIFIED: " + ", ".join(name for name, ok, _ in _checks if not ok))
             else:
-                _ui_reason = "INVALID TARGET ROUND — FAIL CLOSED"
-
-        # Top line is ALWAYS computed from the CURRENT raw Numbers, never
-        # from last-good marker or a previous browser session.
-        fresh = _v10_no_cache_frontier_signal(pending, current_round)
-        st.markdown("## 🎯 NO-CACHE SIGNAL — CALCULATED FROM CURRENT NUMBERS")
-        _f1, _f2, _f3, _f4, _f5 = st.columns(5)
-        _f1.metric("CURRENT ROUND", f"R{current_round}")
-        _f2.metric("TARGET ROUND", f"R{fresh['target']}" if fresh['target'] is not None else "NEXT DAY")
-        _f3.metric("CALCULATED ACTION", fresh["action"])
-        _f4.metric("CALCULATED GROUP", fresh["group"])
-        _f5.metric("CALCULATED STAKE", fresh["stake"])
-        st.caption(
-            f"FRESH REPLAY: D{seq} R1–R{current_round} | REASON: {fresh['reason']} | "
-            f"INPUT HASH {raw_sig[:12]} | computed signal is not confirmation of a placed wager."
-        )
-
-        # Execution permission is deliberately separate. Seeing a candidate
-        # BET is not the same as permission to repeat an earlier settled round.
-        # Color24 on TODAY Numbers is recalculated on EACH refresh (no cache).
-        # A shadow KEEP/FILTER is NEVER an instruction to place or skip a wager.
-        _pending_color = color24_rows.get(int(current_round), {}) if pending is not None else {}
-        st.markdown("### 🎨 COLOR24 G3 SHADOW — READ ONLY")
-        _cc1, _cc2, _cc3, _cc4 = st.columns(4)
-        _cc1.metric("COLOR24 PRED", _pending_color.get("pred", "—"))
-        _cc2.metric("G3 SHADOW DECISION", _pending_color.get("shadow_action", "NO SIGNAL"))
-        _cc3.metric("TODAY SHADOW P/L", f"{color24_sum['shadow_pnl']:+.1f}")
-        _cc4.metric("TODAY VS BASELINE", f"{color24_sum['delta']:+.1f}")
-        st.caption(
-            f"SHADOW ONLY: predicted most frequent Color of previous {COLOR24_G3_SHADOW_WINDOW} Numbers "
-            f"(RED=1–4, GREEN=5–8, BLUE=9–12). "
-            f"G3 filtered={color24_sum['filtered_g3']}/{color24_sum['g3_bets']} | "
-            f"retained={color24_sum['shadow_bets']}/{color24_sum['original_bets']} | "
-            f"pending shadow BETs={color24_sum['shadow_pending']}. "
-            "Historical comparison, NOT independent engine replay; no effect on LIVE EXECUTION STATUS, marker, or stake."
-        )
-
-        _current_afterloss = afterloss_rows.get(int(current_round), {}) if pending is not None else {}
-        st.markdown(
-            "### ✅ AFTER-LOSS COLOR24 G3 — AUTO LIVE FILTER"
-            if color_live_active else
-            "### 🔍 AFTER-LOSS COLOR24 G3 — HISTORICAL SHADOW / NOT YET ACTIVE"
-        )
-        _a1, _a2, _a3, _a4 = st.columns(4)
-        _a1.metric("AFTER-LOSS ACTION", _current_afterloss.get("shadow_action", "NO SIGNAL"))
-        _a2.metric("COLOR24 PRED", _current_afterloss.get("pred", "—"))
-        _a3.metric("TODAY SHADOW P/L", f"{afterloss_sum['shadow_pnl']:+.1f}")
-        _a4.metric("DELTA VS BASELINE", f"{afterloss_sum['delta']:+.1f}")
-        st.caption(
-            f"ACTIVE={color_live_active} from D{COLOR_AFTER_LOSS24_LIVE_FROM_DAY_SEQ} | "
-            f"Retained BETs={afterloss_sum['shadow_bets']}/{afterloss_sum['original_bets']} | "
-            f"filtered={afterloss_sum['filtered']} | "
-            f"retrospective filtered LOSS={afterloss_sum['filtered_loss']} "
-            f"WIN={afterloss_sum['filtered_win']} | "
-            f"PENDING={afterloss_sum['shadow_pending']}. "
-            "After one earlier retained, SETTLED LOSS today, RED modal Color24 filters later G3 BETs. "
-            "When active this modifies play_action BEFORE x2 sizing, but never overrides source/marker/pre-BET guards. "
-            "P/L remains a replay, not a ledger of actual wagers."
-        )
-
-        st.markdown(f"### 🧪 GROUP COLD COMBO V1 — {'ACTIVE' if _app36_group_cold_active_day(seq) else 'SHADOW'} (ALL DAYSEQ, NO CUTOVER)")
-        _combo_frontier = combo_today_by_round.get(current_round, {})
-        _combo_action = str(_combo_frontier.get("play_action", "SKIP") or "SKIP").upper() if pending is not None else "WAIT"
-        _g1, _g2, _g3, _g4 = st.columns(4)
-        _g1.metric("COMBO CALCULATED", _combo_action)
-        _g2.metric("COMBO STAKE", str(_combo_frontier.get("stake_label", "—")) if _combo_action == "BET" else "—")
-        _g3.metric("COMBO TODAY P/L", f"{float(combo_today_stats['profit']):+.1f}")
-        _g4.metric("COMBO FILTERED", str(combo_today_stats['filtered_count']))
-        st.caption(
-            f"BASELINE COLOR24 P/L {sum(float(x.get('play_profit',0.0) or 0.0) for x in baseline_color_rows):+.1f} | "
-            f"CANDIDATE P/L {combo_today_stats['profit']:+.1f} | "
-            f"GATE {_combo_frontier.get('group_cold_gate','—')} | "
-            "In SHADOW mode this is DIAGNOSTIC ONLY. In ACTIVE mode this filter is used in replay and LIVE decision. "
-            "LIVE EXECUTION STATUS below still governs source/marker authorization. "
-            "ACTIVE mode has not been validated against production wagers."
-        )
-        st.markdown("### 🔐 LIVE EXECUTION STATUS")
-        _c1, _c2, _c3 = st.columns(3)
-        _c1.metric("EXECUTION ACTION", _ui_action if _ui_action != "WAIT" else "WAIT / NO BET")
-        _c2.metric("EXECUTION TARGET", f"R{_ui_target}" if _ui_target is not None else "NEXT DAY")
-        _c3.metric("EXECUTION STAKE", _ui_stake)
-        st.caption(f"EXECUTION CHECK: {_ui_reason or '—'}")
-        if raw_regressed:
-            st.warning(
-                f"Number D{seq} hiện đến R{current_round}; dấu mốc đã từng thấy R{raw_prev_round_count}. "
-                "TÍN HIỆU ở trên đã được tính lại đầy đủ, không cache. "
-                "Chỉ khóa thực hiện cược cũ để tránh lệnh trùng; không phải lỗi tính toán. "
-                "Nếu game thực sự đã chạy qua Round đích thì không được cược lại Round đó."
-            )
-
-        if _ui_conf is not None:
-            st.caption(
-                f"CONF={_ui_conf:.3f} | P20={_ui_p20:+.1f} | STAB={_ui_stab:.3f} | "
-                f"STAKE={_ui_stake} | STAKE_RULE={str(pending.get('stake_reason','—') or '—') if pending else '—'} | "
-                f"ACTION ID=D{seq}-R{_ui_target} | BET ONCE ONLY"
-            )
-
-        # V10.7 DISPLAY: make live state unambiguous and keep history visible
-        # even when the normal flow returns early for lock/wait/day-complete.
+                _ok, _why = _v10_verify_source_before_bet(seq, day_date, numbers, hist_sig)
+                if not _ok:
+                    _paper_reason = "SOURCE RECHECK FAILED"
+                    st.warning("SOURCE RECHECK FAILED — observation paused: " + str(_why))
+                else:
+                    _paper_rechecked = True
+                    _paper_reason = "AUDIT NOT VERIFIED"
+                    _days = {int(d): [int(n) for n in a] for d, _, a in _validated_numbers_by_day(hdf, seq)}
+                    _days[seq] = [int(n) for n in numbers]
+                    _candidate = dict(pending) if pending is not None and str(pending.get("play_action", pending.get("bet_action", "SKIP")) or "SKIP").upper() == "BET" else None
+                    if _candidate is not None:
+                        _candidate["play_action"] = "BET"
+                    _module_path = _WitnessPath(__file__).resolve().with_name("v71_witness.py")
+                    import sys as _study_sys
+                    from importlib.metadata import version as _study_version
+                    _runtime = {"python": _study_sys.version, "pandas": _study_version("pandas"),
+                                "streamlit": _study_version("streamlit"), "timezone": LIVE_TIMEZONE,
+                                "stale_seconds": LIVE_STALE_SECONDS, "cutover": V70_CUTOVER_DAY_SEQ,
+                                "input_csv": INPUT_CSV_PATH, "sheet_id": SHEET_ID}
+                    _build = hashlib.sha256(_WitnessPath(__file__).read_bytes() + _module_path.read_bytes() + _module_path.with_name("verify_v71_paper_audit.py").read_bytes() +
+                                            json.dumps(_runtime,sort_keys=True).encode()).hexdigest()
+                    _study_db = os.environ.get("V71_PAPER_AUDIT_DB", "v71_paper_audit_189.sqlite3")
+                    _records = _witness_update(_study_db, _build, _days, seq, _candidate)
+                    _verified_report = _verify_audit(_study_db, _witness_anchor(_study_db))
+                    _paper_recorded = True
+                    _coverage = pd.DataFrame(_verified_report["days"]).rename(columns={"day":"DaySeq", "eligible_completed":"Eligible completed frontiers", "observed_completed":"Observed frontiers", "unobserved":"Unobserved frontiers"})
+                    st.success("LOCAL AUDIT INTEGRITY PASS — verified database and anchor")
+                    st.download_button("Export verified audit report", json.dumps(_verified_report, indent=2).encode("utf-8"), "v71_verified_audit.json", "application/json")
+                    st.caption("Coverage counts only completed eligible frontiers; a missed refresh is NOT a skip.")
+                    st.dataframe(_coverage, hide_index=True, use_container_width=True)
+                    st.download_button("Export observation coverage", _coverage.to_csv(index=False).encode("utf-8"), "v71_coverage.csv", "text/csv")
+                    st.success("SOURCE VERIFIED — paper observation only; no wager placed.")
+                    st.caption("Verified frontier recorded before its next Number was observed.")
+                    st.info("OBSERVATION STATUS: RECORDED — no real wager")
+                    _settled = _verified_report["settled_events"]
+                    _wins = sum(x[3] for x in _settled)
+                    _w1, _w2, _w3 = st.columns(3)
+                    _w1.metric("Completed frontiers observed", int(_coverage["Observed frontiers"].sum()) if not _coverage.empty else 0)
+                    _w2.metric("Settled forecasts", len(_settled))
+                    _w3.metric("Observed accuracy", f"{100*_wins/len(_settled):.1f}%" if _settled else "N/A")
+                    st.caption("App observation time is not independent proof of external round-close time or placed wagers. No backfilled forecasts counted. No automatic strategy activation.")
+                    if _settled:
+                        _df = pd.DataFrame(_settled, columns=["DaySeq", "Open Round", "Observed epoch", "WIN", "Settled epoch"])
+                        st.dataframe(_df.tail(100), use_container_width=True, hide_index=True)
+                        st.download_button("Export settled observations", _df.to_csv(index=False).encode("utf-8"), "v71_observed_settled.csv", "text/csv")
+        except Exception as audit_exc:
+            st.warning(f"PAPER AUDIT PAUSED — {audit_exc}")
+            st.info("Replay remains available below. No verified observation is claimed for this refresh. Restore the matching study files, or explicitly initialize a NEW study on durable storage. Never reset an existing study.")
+        st.markdown("### NEXT ROUND — PAPER SIMULATION")
+        _nr, _pa, _pg, _pr = st.columns(4)
+        _nr.metric("Forecast target", f"R{current_round+1}" if current_round < MAX_ROUNDS_PER_DAY else "DAY COMPLETE")
         if current_round >= MAX_ROUNDS_PER_DAY:
-            _day_status = "DAY COMPLETE"
-            _next_trade_status = "NEXT DAY"
-        elif current_round < LIVE_START_ROUND:
-            _day_status = "WAIT / BEFORE LIVE START"
-            _next_trade_status = f"WAIT UNTIL R{LIVE_START_ROUND}"
-        elif not raw_marker_saved or prebet_block_reason or raw_regressed or raw_revoked or raw_revised_same_frontier or raw_prior_prefix_revised or raw_warmup or raw_stale:
-            _day_status = "WAIT / SOURCE NOT READY"
-            _next_trade_status = "WAIT / NO BET"
-        elif _physical_lock_reached:
-            _day_status = "LOCKED FOR DAY"
-            _next_trade_status = "NO MORE TRADE TODAY"
-        elif pending is not None:
-            _day_status = "ACTION READY"
-            _next_trade_status = (
-                f"{str(pending.get('play_action', pending.get('bet_action','SKIP')) or 'SKIP').upper()} "
-                f"G{int(pending.get('group',0) or 0)} -> R{current_round + 1}"
-            )
+            _pa.metric("Paper action", "DAY COMPLETE")
+            _pg.metric("Forecast Group", "—")
+            _pr.metric("Recording", "N/A")
+        elif not _paper_rechecked:
+            _pa.metric("Paper action", "WAIT")
+            _pg.metric("Forecast Group", "—")
+            _pr.metric("Recording", "PAUSED")
+            st.caption(_paper_reason)
         else:
-            _day_status = "WAITING SIGNAL"
-            _next_trade_status = "WAITING FOR NEXT QUALIFYING SIGNAL"
-
-        # V10.8: operator-facing REALIZED BET P/L for TODAY.
-        # This is the sum of settled rows where V10 action was BET. SKIP rows never
-        # contribute. It equals the user's realized P/L only if the operator follows
-        # every V10 BET instruction with the configured +2.5/-1 unit payoff.
-        _settled_bets = [
-            _r for _r in list(rows or [])
-            if str(_r.get("bet_action", "") or "").upper() == "BET"
-            and str(_r.get("status", "") or "").upper() in {"WIN", "LOSS"}
-        ]
-        _live_bet_pnl = round(sum(float(_r.get("bet_profit", 0.0) or 0.0) for _r in _settled_bets), 2)
-        _executed_bets = [
-            _r for _r in list(rows or [])
-            if str(_r.get("play_action", _r.get("bet_action", "")) or "").upper() == "BET"
-            and str(_r.get("status", "") or "").upper() in {"WIN", "LOSS"}
-        ]
-        _exec_wins = sum(1 for _r in _executed_bets if str(_r.get("status", "") or "").upper() == "WIN")
-        _exec_losses = sum(1 for _r in _executed_bets if str(_r.get("status", "") or "").upper() == "LOSS")
-        _live_bet_count = len(_executed_bets)
-        _pattern_skips = sum(
-            1 for _r in list(rows or [])
-            if str(_r.get("bet_action", "") or "").upper() == "BET"
-            and str(_r.get("play_action", _r.get("bet_action", "")) or "").upper() == "SKIP"
-        )
-        _skip_count = sum(1 for _r in list(rows or []) if str(_r.get("play_action", _r.get("bet_action", "")) or "").upper() == "SKIP")
-        # PENDING is only a hypothetical replay signal. A PENDING x2 must not
-        # be called USED: no settlement and no external wager confirmation.
-        _x2_settled_today = sum(
-            1 for _r in list(rows or [])
-            if str(_r.get("play_action", _r.get("bet_action", "")) or "").upper() == "BET"
-            and str(_r.get("status", "") or "").upper() in {"WIN", "LOSS"}
-            and abs(float(_r.get("stake_multiplier", 0.0) or 0.0) - 2.0) < 1e-9
-        )
-        _x2_pending_today = sum(
-            1 for _r in list(rows or [])
-            if str(_r.get("play_action", _r.get("bet_action", "")) or "").upper() == "BET"
-            and str(_r.get("status", "") or "").upper() == "PENDING"
-            and abs(float(_r.get("stake_multiplier", 0.0) or 0.0) - 2.0) < 1e-9
-        )
-
-        st.markdown("### 💰 TODAY REPLAY BET RESULT (SIMULATED — NOT ACTUAL CASH)")
-        _p1, _p2, _p3, _p4, _p5, _p6, _p7 = st.columns(7)
-        _p1.metric("UNIT V10 P/L", f"{_live_bet_pnl:+.1f}")
-        _p2.metric("PATTERN PLAY P/L", f"{pattern_play_pnl:+.1f}")
-        _p3.metric("SAFE PLAY P/L", f"{balanced_play_pnl:+.1f}")
-        _p4.metric("SIMULATED BETS", str(_live_bet_count))
-        _p5.metric("SIM W / L", f"{_exec_wins} / {_exec_losses}")
-        _p6.metric("PATTERN SKIP", str(_pattern_skips))
-        _p7.metric("SIM X2 SETTLED / PENDING", f"{_x2_settled_today} / {_x2_pending_today}")
-        if _x2_settled_today:
-            st.info(
-                "X2 SETTLED IN REPLAY — subsequent replay BETs are x1. "
-                "This does not prove any external wager was placed."
-            )
-        elif _x2_pending_today and _ui_action == "WAIT":
-            st.info(
-                "X2 PENDING in the fully recalculated Number history; no x2 has settled. "
-                "External execution is independently blocked by the source/duplicate guard."
-            )
-        elif _x2_pending_today:
-            st.info(
-                "X2 PENDING REPLAY SIGNAL — not yet settled or confirmed placed. "
-                "Use only LIVE DECISION for the current instruction."
-            )
-        st.caption(
-            "UNIT V10 P/L is the frozen V10 strategy. PATTERN PLAY P/L applies the 11221 and 111 confirmation filters at x1. SAFE PLAY P/L then applies the displayed stake: "
-            "after a negative UNIT V10 day only the first BET next day is x2; every later BET is x1. If the previous UNIT V10 day is non-negative, every BET today is x1. HARD CAP: max 1 x2 per day. "
-            "Stake sizing NEVER feeds back into V10 signal/target logic."
-        )
-
-        # 112211 SHADOW: diagnostic only; never changes the authoritative action.
-        _p112 = _pattern112211_shadow_stats(rows)
-        _hist_p112_samples = sum(int(_d.get("pattern112211_samples", 0) or 0) for _d in list(prior or []))
-        _hist_p112_wins = sum(int(_d.get("pattern112211_wins", 0) or 0) for _d in list(prior or []))
-        _hist_p112_losses = sum(int(_d.get("pattern112211_losses", 0) or 0) for _d in list(prior or []))
-        _hist_p112_profit = round(sum(float(_d.get("pattern112211_profit", 0.0) or 0.0) for _d in list(prior or [])), 2)
-        _hist_p112_wr = (float(_hist_p112_wins) / float(_hist_p112_samples)) if _hist_p112_samples else 0.0
-        _oos_p112_samples = sum(
-            int(_d.get("pattern112211_samples", 0) or 0)
-            for _d in list(prior or [])
-            if int(_d.get("day_seq", 0) or 0) >= int(PATTERN_112211_CUTOVER_DAY_SEQ)
-        )
-        _oos_p112_wins = sum(
-            int(_d.get("pattern112211_wins", 0) or 0)
-            for _d in list(prior or [])
-            if int(_d.get("day_seq", 0) or 0) >= int(PATTERN_112211_CUTOVER_DAY_SEQ)
-        )
-        _oos_p112_wr = (float(_oos_p112_wins) / float(_oos_p112_samples)) if _oos_p112_samples else 0.0
-
-        st.markdown("### 🧩 112211 BET PATTERN — CONFIRMATION ACTIVE")
-        _q1, _q2, _q3, _q4, _q5 = st.columns(5)
-        _q1.metric("TODAY BET TAIL", _p112.get("tail5", "") or "—")
-        _q2.metric("PATTERN READY", "YES" if bool(_p112.get("ready", False)) else "NO")
-        _q3.metric("HIST SAMPLES", str(_hist_p112_samples))
-        _q4.metric("HIST W / L", f"{_hist_p112_wins} / {_hist_p112_losses}")
-        _q5.metric("HIST WR", f"{_hist_p112_wr*100:.1f}%")
-        if bool(_p112.get("ready", False)):
-            st.warning(
-                "112211 READY: the last five baseline V10 BET outcomes are 11221 (W,W,L,L,W). "
-                "The NEXT baseline V10 BET is confirmed by CONF only; this pattern never creates an extra BET."
-            )
-        else:
-            st.caption(
-                "Encoding: 1=settled BET WIN, 2=settled BET LOSS; pattern resets each day. "
-                f"112211 is NOT stake sizing. It confirms only the next baseline V10 BET with CONF>={PATTERN_112211_CONFIRM_CONF_MIN:.2f}; low-confidence next BET is skipped for execution only. V10 strategy state is unchanged."
-            )
-        st.caption(
-            f"Historical shadow profit={_hist_p112_profit:+.1f}. Post-cutover D{PATTERN_112211_CUTOVER_DAY_SEQ}+ samples="
-            f"{_oos_p112_samples}, WR={_oos_p112_wr*100:.1f}%. "
-            f"Do not consider activation before >= {PATTERN_112211_MIN_SAMPLES_FOR_CONSIDERATION} post-cutover samples "
-            f"and WR >= {PATTERN_112211_MIN_WR_FOR_CONSIDERATION*100:.0f}%."
-        )
-
-        st.markdown("### 📌 LIVE DAY STATUS")
-        _s1, _s2, _s3 = st.columns(3)
-        _s1.metric("DAY STATUS", _day_status)
-        _s2.metric("NEXT TRADE", _next_trade_status)
-        _s3.metric("V10 REPLAY P/L", f"{pnl:+.1f}")
-
-        st.markdown("### 📜 TODAY V10 TRADE HISTORY")
-        st.caption(
-            "TRADE HISTORY BELOW IS REPLAY ONLY, NOT A LEDGER OF PLACED BETS. "
-            "Play Action / Stake = FRESH REPLAY (NO CACHE). Live Action = independent "
-            "EXECUTION STATUS. Replaying an old BET does not confirm or repeat a cash wager."
-        )
-        _today_hist = []
-        for _r in list(rows or []):
-            _or = int(_r.get("open_round", 0) or 0)
-            _sr = _r.get("settle_round", None)
-            _status = str(_r.get("status", "") or "").upper()
-            _replay_play = str(_r.get("play_action", _r.get("bet_action", "")) or "").upper()
-            _frontier_pending = _status == "PENDING" and _or == current_round
-            _live_row_action = (
-                "WAIT / NO BET" if _frontier_pending and _ui_action == "WAIT"
-                else (_ui_action + " SIGNAL (NOT PLACED)" if _frontier_pending else "REPLAY ONLY")
-            )
-            _color_r = color24_rows.get(_or, {})
-            _afterloss_r = afterloss_rows.get(_or, {})
-            _today_hist.append({
-                "Open R": _or,
-                "Target R": (_or + 1 if _or > 0 else None),
-                "Group": (f"G{int(_r.get('group',0) or 0)}" if int(_r.get('group',0) or 0) > 0 else "—"),
-                "V10 Action": str(_r.get("bet_action", "") or ""),
-                "Replay Play": _replay_play,
-                "Live Action": _live_row_action,
-                "Play Action": _replay_play,
-                "Stake": str(_r.get("stake_label", "—") or "—"),
-                "Replay Stake": str(_r.get("stake_label", "—") or "—"),
-                "Color24 Pred": _color_r.get("pred", "—"),
-                "Color24 G3 Shadow": _color_r.get("shadow_action", "—"),
-                "Color24 Shadow Stake": _color_r.get("shadow_stake", "—"),
-                "Color24 Shadow P/L": float(_color_r.get("shadow_play_pnl", 0.0)),
-                "Combo Policy": ("ACTIVE" if _app36_group_cold_active_day(seq) else "SHADOW"),
-                "Combo Decision": str(combo_today_by_round.get(_or, {}).get("play_action", "—")),
-                "Combo Gate": str(combo_today_by_round.get(_or, {}).get("group_cold_gate", "KEEP")),
-                "Combo Stake": str(combo_today_by_round.get(_or, {}).get("stake_label", "—")),
-                "Combo P/L": float(combo_today_by_round.get(_or, {}).get("play_profit", 0.0) or 0.0),
-                "AfterLoss24 Policy": "LIVE" if color_live_active else "SHADOW",
-                "AfterLoss24 Decision": _afterloss_r.get("shadow_action", "—"),
-                "AfterLoss24 Expected Stake": _afterloss_r.get("shadow_stake", "—"),
-                "AfterLoss24 Expected P/L": float(_afterloss_r.get("shadow_play_pnl", 0.0)),
-                "Stake Rule": str(_r.get("stake_reason", "") or ""),
-                "Result": str(_r.get("status", "") or ""),
-                "Settle R": _sr,
-                "Unit BET P/L": float(_r.get("bet_profit", 0.0) or 0.0),
-                "Play P/L": float(_r.get("play_profit", 0.0) or 0.0),
-                "Engine P/L": float(_r.get("engine_profit", 0.0) or 0.0),
-                "Conf": round(float(_r.get("confidence", 0.0) or 0.0), 3),
-                "P20": round(float(_r.get("p20", 0.0) or 0.0), 1),
-                "Stab": round(float(_r.get("stability", 0.0) or 0.0), 3),
-                "Reason": str(_r.get("reason", "") or ""),
-            })
-        if _today_hist:
-            st.dataframe(pd.DataFrame(_today_hist).tail(30), use_container_width=True, hide_index=True)
-        else:
-            st.info("No V10 trade rows yet today.")
-
+            _action_preview = str(pending.get("play_action", pending.get("bet_action", "SKIP")) or "SKIP").upper() if pending else "NO SIGNAL"
+            _pa.metric("Paper action", "SIM " + _action_preview if pending else "NO SIGNAL")
+            _pg.metric("Forecast Group", f"G{int(pending['group'])}" if pending else "—")
+            _pr.metric("Recording", "VERIFIED" if _paper_recorded else "UNRECORDED")
+            if not _paper_recorded:
+                st.warning("Paper preview only — NOT recorded as verified prospective evidence. Do not count it as a live result.")
+            elif _action_preview == "BET":
+                st.caption("Paper forecast recorded before result. Pending; not included in settled statistics.")
+            else:
+                st.caption("Frontier observed; no BET forecast counted. A SKIP group, if present, is a simulation only.")
+        st.caption("Research display only; no stake or wager recommendation. Historical overfit remains unresolved.")
+        st.markdown("### TODAY — completed round simulation (not actual wagers)")
+        st.caption("REPLAY ONLY — independent of audit availability; not verified prospective results.")
+        _today = pd.DataFrame(_witness_completed_rounds(rows, numbers))
+        st.caption("BET/SKIP/NO SIGNAL describes completed-round replay only. SKIP with WIN means the engine prediction was correct but excluded; it does not earn P/L. Pending predictions are omitted.")
+        if not _today.empty:
+            _bets_today = _today[_today["Replay action"] == "BET"]
+            _skips_today = _today[_today["Replay action"] == "SKIP"]
+            _b1, _b2, _b3, _b4 = st.columns(4)
+            _b1.metric("Completed BET (sim)", len(_bets_today))
+            _b2.metric("Completed SKIP", len(_skips_today))
+            _b3.metric("BET WIN / LOSS", f"{int((_bets_today['Replay result']=='WIN').sum())} / {int((_bets_today['Replay result']=='LOSS').sum())}")
+            _b4.metric("Settled replay P/L", f"{_today['Simulated P/L'].sum():+.2f}")
+            _signals_today = _today[_today["Replay action"].isin(["BET", "SKIP"])]
+            st.markdown("#### Completed signals — latest first")
+            if _signals_today.empty:
+                st.info("No settled signal in today's replay. Pending forecasts are listed separately above.")
+            else:
+                st.dataframe(_signals_today.sort_values("Round", ascending=False), use_container_width=True, hide_index=True)
+            with st.expander("All completed rounds (including NO SIGNAL)", expanded=False):
+                st.dataframe(_today, use_container_width=True, hide_index=True)
+            st.download_button("Export all completed rounds today", _today.to_csv(index=False).encode("utf-8-sig"), f"D{seq}_completed_round_simulation.csv", "text/csv")
+        st.markdown("### Historical replay — not observed wagers")
         _render_v10_historical_report(prior)
-        # Even if a marker is unavailable, pre-live rounds are informational.
-        # Current D1..R179 replay is still fresh, and no BET is ever permitted.
-        if current_round < LIVE_START_ROUND:
-            st.info(
-                f"CURRENT ACTION: WAIT / NO BET BEFORE R{LIVE_START_ROUND}. "
-                f"TODAY R1–R{current_round} WAS FULLY REPLAYED WITHOUT CACHE."
-            )
-            return
+        return
 
-        if not raw_marker_saved:
-            st.error(
-                "DURABLE RAW MARKER NOT SAVED: refresh cannot establish a reliable live source witness. "
-                "CURRENT ACTION: WAIT / DO NOT BET. Historical BET rows are REPLAY ONLY."
-            )
-            return
-        if prebet_block_reason:
-            st.error(
-                f"FINAL SOURCE RECHECK BLOCKED LIVE BET: {prebet_block_reason}. "
-                "CURRENT ACTION: WAIT / DO NOT BET. Replay remains informational."
-            )
-            return
-        if raw_regressed or raw_revoked:
-            # The calculated NO-CACHE signal and all replay rows are already
-            # visible above; do not repeat a second alarming rollback banner.
-            return
-        if raw_revised_same_frontier:
-            st.error(
-                f"RAW CORRECTION/MIXED SNAPSHOT AT R{current_round}: Number history changed without frontier advancing. "
-                "CURRENT ACTION: WAIT / DO NOT BET until the source is verified; last good marker was preserved."
-            )
-            return
-        if raw_prior_prefix_revised:
-            st.error(
-                f"PREVIOUS NUMBER PREFIX CHANGED WHILE ROUND ADVANCED: R{raw_prev_round_count}→R{current_round}. "
-                "TODAY was fully recalculated from R1, but LIVE execution is WAIT / NO BET; "
-                "last accepted marker was preserved. Verify/correct the source before any new wager."
-            )
-            return
-        if raw_warmup:
-            st.warning(
-                "RESTART/FRESH-DEPLOY WARMUP: raw age cannot yet be proven. "
-                "CURRENT ACTION: WAIT / DO NOT BET until the Number snapshot changes once."
-            )
-            return
-        if raw_stale:
-            st.error(
-                f"DATA STALE ~{int(raw_age)}s (limit={LIVE_STALE_SECONDS}s). "
-                "CURRENT ACTION: WAIT / DO NOT BET."
-            )
-            return
-
-        if current_round >= MAX_ROUNDS_PER_DAY:
-            st.success(f"✅ DAY COMPLETE — WAIT FOR NEXT DAY | V10 REPLAY P/L {pnl:+.1f}")
-            return
-        if current_round < LIVE_START_ROUND:
-            st.info(
-                f"CURRENT ACTION: WAIT / NO BET BEFORE R{LIVE_START_ROUND}. "
-                f"TODAY R1–R{current_round} WAS FULLY REPLAYED WITH NO CACHE; "
-                "history and today's simulated P/L above are current."
-            )
-            return
-        if pending is None:
-            if _physical_lock_reached:
-                st.success(
-                    f"🔒 CURRENT ACTION: WAIT / NO BET → R{current_round + 1} | "
-                    f"POSITIVE PROFIT LOCK REACHED | V10 PHYSICAL {float(pnl):+.1f} "
-                    f">= TARGET {float(lock):+.1f}. STOP-LOSS -2.5 remains OFF."
-                )
-            else:
-                st.info(
-                    f"⏸️ CURRENT ACTION: WAIT / NO BET → R{current_round + 1} | "
-                    "no qualifying pending History-Live trade at this frontier."
-                )
-            return
-
-        target = int(pending.get("open_round", 0) or 0) + 1
-        if target != current_round + 1 or target > MAX_ROUNDS_PER_DAY:
-            st.error("LIVE SELF-CHECK FAILED: invalid target round. CURRENT ACTION: WAIT / DO NOT BET.")
-            return
-
-        action = str(pending.get("play_action", pending.get("bet_action", "SKIP")) or "SKIP").upper()
-        group = int(pending.get("group", 0) or 0)
-        reason = str(pending.get("reason", "") or "")
-        conf = float(pending.get("confidence", 0.0) or 0.0)
-        p20 = float(pending.get("p20", 0.0) or 0.0)
-        stab = float(pending.get("stability", 0.0) or 0.0)
-
-        action_id = f"D{seq}-R{target}"
-        # No second actionable BET/SKIP message. The LIVE DECISION panel above
-        # is the sole operator instruction; this block is audit information only.
-        st.caption(
-            f"REPLAY AUDIT ONLY | ACTION ID={action_id} | PLAY={action} | G{group} | "
-            f"CONF={conf:.3f} | P20={p20:+.1f} | STAB={stab:.3f} | {reason} | "
-            f"CHECKSUM={_short_hash(action_sig)}. "
-            "Use ONLY the LIVE DECISION panel above; this row is not an additional instruction."
-        )
     except Exception as exc:
         st.error(f"HISTORY-LIVE LIVE FAIL-CLOSED: {exc}")
         st.error("CURRENT ACTION: WAIT / DO NOT BET.")
@@ -10156,7 +9893,7 @@ try:
     with _live_top_slot.container():
         render_history_live_authoritative(live_manager)
     st.caption(
-        "V10.12.9 TODAY NO CACHE + VERIFIED COMPLETED HISTORY + 112211+111 CONFIRM + FIRST-BET X2 ONLY | AUTHORITATIVE LIVE ONLY | CURRENT RAW R1-CURRENT FRESH REPLAY EVERY REFRESH | RESTART STALE GUARD | SAFE CONT + QUALITY RESCUE | STOP-LOSS -2.5 OFF | "
+        "V10.12.9 TODAY NO CACHE + VERIFIED COMPLETED HISTORY + 112211+111 CONFIRM + FIRST-BET X2 ONLY | OBSERVATION ONLY | CURRENT RAW R1-CURRENT FRESH REPLAY EVERY REFRESH | RESTART STALE GUARD | SAFE CONT + QUALITY RESCUE | STOP-LOSS -2.5 OFF | "
         "DYNAMIC POSITIVE TARGET +2.5/+12.5 | RAW REPLAY | FAIL-CLOSED"
     )
 except Exception as e:
@@ -10180,7 +9917,7 @@ except Exception as e:
 
 with st.sidebar:
     st.divider()
-    st.caption("Refresh control — TODAY NO CACHE: R1→CURRENT recalculated every refresh; completed history replay reused only after raw checksum verification.")
+    st.caption("Paper Live refresh — TODAY NO CACHE: R1→CURRENT recalculated each refresh; historical reuse requires an unchanged raw checksum. No wager is placed.")
     if st.button("🔄 Refresh now", use_container_width=True):
         st.rerun()
 
